@@ -6,9 +6,9 @@
 
 ## 当前状态
 
-目前仓库只有项目设计与开发计划，**尚无可运行应用**，没有任何吞吐、延迟或生产可用性结论。
+已实现 M0 工程底座：可启动 Spring Boot 应用、经过校验的环境配置、MySQL/Flyway、Redis 诊断、Docker Compose、单元/集成测试底座和 CI 配置。
 
-随着实现推进，再补充已经验证的运行命令和已完成能力。规格里的要求是目标，不代表功能已经存在。
+M1–M24 的业务能力仍是计划；当前没有认证或票务接口。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -22,7 +22,9 @@ TicketFlow 是独立设计的 Java 后端项目，面向指定座位的活动售
 
 ## 技术方向
 
-Java 21、Spring Boot、Spring MVC/Security、MyBatis、MySQL、Redis、Flyway、Maven Wrapper、JUnit/Jupiter、MockMvc、Testcontainers、Docker Compose，以及最小 React/TypeScript 前端。具体依赖版本在实现时核实为经确认的兼容组合。
+已实现后端使用 Java 21、Spring Boot 4.1.1、MyBatis Starter 4.0.0。固定 Boot BOM 管理 Flyway 12.4.0（含 `flyway-mysql`）、Connector/J 9.7.0、Jupiter 6.0.3、Mockito 5.23.0 和 Testcontainers 2.0.5。Maven Wrapper 3.3.4 固定 Maven 3.9.11，并校验分发包 SHA-256。容器固定 MySQL 8.4.11、Redis 8.10.2 和 Temurin 21.0.10_7 JRE。
+
+Spring Security、React/TypeScript 演示、RocketMQ 和 V3 组件在对应 Milestone 引入；不使用 JPA 数据层。
 
 ## 需要实现并验证的核心保证
 
@@ -32,7 +34,59 @@ V1 使用数据库本地事务；V2 为适合的派生处理增加可靠异步�
 
 ## 运行与测试
 
-暂时没有应用运行命令。构建、测试、部署和压测说明将与对应实现一起加入。规划图和技术清单不表示系统已完成。
+从仓库根目录运行命令。需要 JDK 21；集成测试/容器运行需要可连接的 Linux Docker daemon 及 Compose v2 或更新版本。无需全局安装 Maven。首次构建需要访问 Maven Central，首次运行容器需要访问镜像仓库。
+
+Windows PowerShell：
+
+```powershell
+.\mvnw.cmd -B -ntp test
+.\mvnw.cmd -B -ntp -Pintegration verify
+.\mvnw.cmd spring-boot:run
+```
+
+Linux/macOS：
+
+```sh
+bash ./mvnw -B -ntp test
+bash ./mvnw -B -ntp -Pintegration verify
+bash ./mvnw spring-boot:run
+```
+
+`test` 执行 `*Test`，无需 Docker；`-Pintegration verify` 还通过 Failsafe 执行 `*IT`，使用全新 MySQL/Redis 容器覆盖迁移重放、UTC、回滚、连接与依赖故障。缺少 Docker 会使集成验证失败，不会静默跳过。Testcontainers 清理自己的测试容器。XML 结果位于 `target/surefire-reports/` 和 `target/failsafe-reports/`。
+
+未指定 active profile 时，默认 `bootstrap` 在 `http://127.0.0.1:8080` 启动，不连接 MySQL/Redis。检查 `GET /actuator/health`。这是启动切片，尚无票务业务。
+
+运行完整本地基础设施：
+
+```powershell
+Copy-Item .env.example .env
+# 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD。
+.\mvnw.cmd -B -ntp package
+docker compose --env-file .env -f infra/compose.yml up --build -d --wait
+docker compose --env-file .env -f infra/compose.yml ps
+docker compose --env-file .env -f infra/compose.yml down
+```
+
+POSIX 使用 `cp .env.example .env` 和 `bash ./mvnw` 完成等义步骤。Compose 使用 `.env` 插值；Maven/Spring 不会自动将该文件导入宿主进程。宿主运行 `local` 时，需将同样的值导出为环境变量。默认宿主端口为 3306/6379/8080，均只绑定 loopback；占用时在 `.env` 修改。容器间使用服务名和内部端口。`down` 保留命名数据卷。
+
+| Profile | 行为 |
+|---|---|
+| `bootstrap`（默认） | 无需基础设施启动；只有健康接口 |
+| `local` | 需要 MySQL 和带认证的 Redis；连接/命令等待有上限 |
+| `test` | 相同基础设施配置；集成 fixture 提供随机端口及合成凭据 |
+| `production` | 必须显式提供基础设施配置；仅为配置基线 |
+
+宿主必填值：`DB_HOST`、`DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD`。端口、连接池、Redis 超时与关闭宽限期见 `.env.example`；非法配置启动失败。配置对象输出会隐藏凭据。连接使用 UTC，Flyway 禁止 clean 和 baseline-on-migrate。已提交并共享的迁移通过新增版本演进。
+
+运行时 Dockerfile 只复制 `target/ticketflow.jar` 和健康探针，使用 UID/GID 10001，健康接口只显示聚合结果。构建 jar 后，可复现 Compose 持久性/镜像检查：
+
+```powershell
+pwsh -File ./infra/verify-compose.ps1
+```
+
+该验证使用全新项目、随机宿主端口和合成凭据；重启 MySQL/Redis，检查数据与恢复，只清理自己创建的容器/数据卷。此 helper 在 Windows 和 POSIX 均要求 PowerShell 7。
+
+GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/**` 的 push、pull request 和手动运行。Linux job 执行集成套件及 Compose/镜像检查。写出 workflow 不代表远端 CI 已成功；push 后查看真实 Actions 结果。
 
 ## 参考与归属
 

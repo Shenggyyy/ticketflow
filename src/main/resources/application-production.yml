@@ -1,0 +1,3 @@
+# A configuration baseline, not a production-readiness claim.
+server:
+  address: ${BIND_ADDRESS:0.0.0.0}

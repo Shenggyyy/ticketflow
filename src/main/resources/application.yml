@@ -1,0 +1,30 @@
+spring:
+  application:
+    name: ticketflow
+  profiles:
+    default: bootstrap
+    group:
+      local: infrastructure
+      test: infrastructure
+      production: infrastructure
+  lifecycle:
+    timeout-per-shutdown-phase: ${ticketflow.runtime.shutdown-grace-seconds}s
+
+ticketflow:
+  runtime:
+    instance-name: ${TICKETFLOW_INSTANCE_NAME:ticketflow}
+    shutdown-grace-seconds: ${SHUTDOWN_GRACE_SECONDS:10}
+
+server:
+  address: ${BIND_ADDRESS:127.0.0.1}
+  port: ${PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

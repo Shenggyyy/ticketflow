@@ -1,0 +1,31 @@
+ticketflow:
+  infrastructure:
+    database:
+      host: ${DB_HOST:}
+      port: ${DB_PORT:3306}
+      name: ${DB_NAME:}
+      username: ${DB_USERNAME:}
+      password: ${DB_PASSWORD:}
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+  redis:
+    host: ${REDIS_HOST:}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+    connect-timeout-millis: ${REDIS_CONNECT_TIMEOUT_MS:1000}
+    command-timeout-millis: ${REDIS_COMMAND_TIMEOUT_MS:1000}
+
+spring:
+  data:
+    redis:
+      repositories:
+        enabled: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    validate-on-migrate: true
+    clean-disabled: true
+    baseline-on-migrate: false
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true

@@ -6,9 +6,9 @@
 
 ## Status
 
-This repository currently contains the product design and development plan. It does **not** yet contain a running application. No throughput, latency or production-readiness claim is made.
+Implemented: the M0 engineering bootstrap — a runnable Spring Boot application, validated profiles, MySQL/Flyway, Redis diagnostics, Docker Compose, unit/integration test infrastructure and CI configuration.
 
-Update this README with verified commands and implemented capabilities as development progresses. The detailed specification is the intended behavior, not evidence that a feature exists.
+Business capabilities in M1–M24 remain planned. There are no authentication or ticketing endpoints yet. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -24,7 +24,9 @@ The plan has three versions:
 
 ## Intended technical direction
 
-Java 21, Spring Boot, Spring MVC/Security, MyBatis, MySQL, Redis, Flyway, Maven Wrapper, JUnit/Jupiter, MockMvc, Testcontainers, Docker Compose and a minimal React/TypeScript frontend. Exact dependency versions must form an approved compatible combination when implemented.
+The implemented backend uses Java 21, Spring Boot 4.1.1 and MyBatis Starter 4.0.0. The pinned Boot BOM manages Flyway 12.4.0 (including `flyway-mysql`), Connector/J 9.7.0, Jupiter 6.0.3, Mockito 5.23.0 and Testcontainers 2.0.5. Maven Wrapper 3.3.4 selects Maven 3.9.11 and checks the distribution SHA-256. Container versions are MySQL 8.4.11, Redis 8.10.2 and Temurin 21.0.10_7 JRE.
+
+Spring Security, the React/TypeScript demo, RocketMQ and the V3 components are introduced in their planned milestones. No JPA data layer is used.
 
 ## Core design guarantees to implement and verify
 
@@ -34,7 +36,59 @@ V1 uses local database transactions. V2 adds reliable asynchronous derived proce
 
 ## Running and testing
 
-There are no application commands yet. Build, test, deployment and benchmark instructions will be added alongside their implementation. Do not interpret future diagrams or planned technology lists as a completed system.
+Run commands from the repository root. Requirements: JDK 21; Docker with a reachable Linux daemon and Compose v2 or newer for integration tests/containers. A global Maven install is unnecessary. The first build needs network access to Maven Central; first container runs need registry access.
+
+Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -B -ntp test
+.\mvnw.cmd -B -ntp -Pintegration verify
+.\mvnw.cmd spring-boot:run
+```
+
+Linux/macOS:
+
+```sh
+bash ./mvnw -B -ntp test
+bash ./mvnw -B -ntp -Pintegration verify
+bash ./mvnw spring-boot:run
+```
+
+`test` runs `*Test` without Docker. `-Pintegration verify` also runs `*IT` through Failsafe against fresh MySQL/Redis containers, including Flyway replay, UTC mapping, rollback, connectivity and dependency failures. Missing Docker fails integration verification; it does not silently skip those tests. Testcontainers removes its own test containers. XML results are under `target/surefire-reports/` and `target/failsafe-reports/`.
+
+With no active profile, `bootstrap` starts at `http://127.0.0.1:8080` without MySQL/Redis. Check `GET /actuator/health`. This is a startup slice, not a functioning ticketing service.
+
+For the full local infrastructure:
+
+```powershell
+Copy-Item .env.example .env
+# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD and REDIS_PASSWORD in .env.
+.\mvnw.cmd -B -ntp package
+docker compose --env-file .env -f infra/compose.yml up --build -d --wait
+docker compose --env-file .env -f infra/compose.yml ps
+docker compose --env-file .env -f infra/compose.yml down
+```
+
+On POSIX use `cp .env.example .env` and `bash ./mvnw` for the equivalent steps. Compose uses `.env` for interpolation; Maven/Spring do not automatically import that file into the host process. Host-based `local` runs require the same values exported as environment variables. Default host ports are 3306/6379/8080, all published on loopback; override them in `.env` if occupied. Containers use service names and their internal ports. `down` preserves the named data volumes.
+
+| Profile | Behavior |
+|---|---|
+| `bootstrap` (default) | Starts without infrastructure; health only |
+| `local` | Requires MySQL and authenticated Redis; bounded connection/command waits |
+| `test` | Same infrastructure wiring; integration fixtures provide random ports and synthetic credentials |
+| `production` | Requires explicit infrastructure settings; configuration baseline only |
+
+Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
+
+The runtime Dockerfile copies only `target/ticketflow.jar` and the health probe, runs as UID/GID 10001, and publishes only aggregate health. To reproduce the Compose persistence/image checks after building the jar:
+
+```powershell
+pwsh -File ./infra/verify-compose.ps1
+```
+
+This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
+
+GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1-core`), `codex/**`, pull requests and manual runs. Its Linux job executes the integration suite and Compose/image checks. A workflow file is not evidence of a successful remote CI run; inspect the actual Actions result after pushing.
 
 ## References and attribution
 

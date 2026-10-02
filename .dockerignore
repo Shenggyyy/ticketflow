@@ -39,3 +39,8 @@ load-tests/raw-results
 # Do not exclude target globally: a later Dockerfile may intentionally COPY a built jar.
 # If Docker builds with a subdirectory context or Dockerfile-specific ignore file,
 # preserve these exclusions in that actual context too.
+
+# The runtime image accepts one packaged artifact, not reports or temporary test files.
+/target/*
+!/target/ticketflow.jar
+**/*.env
