@@ -31,6 +31,14 @@ public class ApiErrorHandler {
                 request.getAttribute("requestId"), error.getClass().getSimpleName());
         return response(500, "INTERNAL_ERROR", "Request could not be completed", request);
     }
+    @ExceptionHandler(org.springframework.dao.DataAccessException.class)
+    ResponseEntity<ErrorBody> infrastructure(Exception error,HttpServletRequest request) {
+        return response(503,"DATABASE_UNAVAILABLE","Database operation unavailable; retry using the same key",request);
+    }
+    @ExceptionHandler({org.springframework.web.bind.MissingRequestHeaderException.class, org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
+    ResponseEntity<ErrorBody> binding(Exception error,HttpServletRequest request) {
+        return response(400,"INVALID_INPUT","Request validation failed",request);
+    }
 
     @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
     ResponseEntity<ErrorBody> missing(Exception error, HttpServletRequest request) {

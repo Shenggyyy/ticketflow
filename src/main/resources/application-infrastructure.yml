@@ -1,4 +1,8 @@
 ticketflow:
+  reservation:
+    hold-minutes: ${HOLD_MINUTES:10}
+    cleanup-delay-ms: ${HOLD_CLEANUP_DELAY_MS:15000}
+    cleanup-enabled: ${HOLD_CLEANUP_ENABLED:true}
   security:
     jwt-key: ${JWT_KEY:}
     issuer: ticketflow

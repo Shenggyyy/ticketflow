@@ -22,7 +22,7 @@ public class PersistenceConfiguration {
         config.setConnectionTimeout(3000);
         config.setValidationTimeout(1000);
         config.setInitializationFailTimeout(3000);
-        config.setConnectionInitSql("SET time_zone = '+00:00'");
+        config.setConnectionInitSql("SET time_zone = '+00:00', innodb_lock_wait_timeout = 3");
         config.setPoolName("ticketflow-db");
         return new HikariDataSource(config);
     }

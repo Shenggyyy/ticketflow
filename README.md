@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. Booking and settlement capabilities in M4–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. Orders and settlement capabilities in M5–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -114,6 +114,14 @@ ADMIN creates `POST /api/v1/admin/events` (`name`, `description`, `category`, op
 `POST /api/v1/admin/sessions/{id}/price-tiers` accepts `name`, `amountMinor`, `currency: "CNY"`, and distinct `sectionIds` from that venue. Each section has one price per session. Unit price is 0–2,305,843,009,213,693,951 minor units, bounded for four-seat totals; monetary responses use decimal strings to preserve browser precision. `GET` on the same route lists pricing. `POST /sessions/{id}/publish` under `/api/v1/admin` validates all enabled seats and prices, generates complete inventory and freezes layout/pricing atomically. Replay returns the published session; publishing after the sales deadline fails. Publication before sales open is allowed.
 
 `GET /api/v1/sessions/{id}/seats` returns ordered availability, geometry, price and version without holder identity. Sessions have separate inventory even when sharing physical seats. Infrastructure profiles use database UTC time through a replaceable `Clock`; timestamps retain microsecond precision and session responses include the local offset display. See [the inventory publication decision](docs/architecture/inventory-publication.md) for module ownership, snapshots and transaction boundaries. Published-layout editing and paid-event refunds are outside this flow.
+
+## Reservation API
+
+An authenticated Bearer caller can `POST /api/v1/holds` with `{sessionId,seatIds}` (1–4 distinct session-inventory IDs) and an `Idempotency-Key` of 8–128 ASCII letters/digits or `. _ : -`. The server checks the current sale window after locking each seat by ascending primary key. Every seat is held and snapshotted in one transaction, or none are. Prices and user identity cannot be supplied by the client. Reusing the same key and seat set returns the original hold/deadline, including after cancellation/expiry; changing the request with that key returns 409. Failed transactions do not retain a completed result.
+
+`GET /api/v1/holds/{id}` returns the owner's hold, immutable item prices, original deadline and server time. `DELETE` cancels only unpaid holds, is replay safe, and hides another user's hold with 404. Holds default to 10 minutes (`HOLD_MINUTES`, 1–30); no order creation or client timer extends this deadline. An existing valid hold can outlast the sale-creation window. The scheduler scans at most 100 candidates every 15 seconds (`HOLD_CLEANUP_DELAY_MS`, 10,000–30,000), rechecks each under hold/ordered-seat locks, and only releases rows still HELD by that hold. Tests invoke workers explicitly with scheduling disabled. Expired rows may remain visibly HELD until cleanup; they are never eligible for late settlement.
+
+Hold lifecycle orchestration lives in `order.application`, using reservation application ports; order row locking joins this protocol when order persistence is introduced. Write transactions use READ COMMITTED, explicit point locks and a 3-second InnoDB lock wait. Only MySQL deadlock (1213) and lock-timeout (1205) failures retry the complete transaction, at most three attempts. Exhausted contention returns 503 separately from a 409 seat conflict. Eight-client functional races and real connection lock/deadlock tests establish bounded invariants, not capacity or throughput claims.
 
 ## References and attribution
 
