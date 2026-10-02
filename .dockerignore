@@ -1,0 +1,41 @@
+# Personal assistant configuration and Git internals never enter build context.
+.git
+**/.git
+.local
+**/.local
+AGENTS.md
+**/AGENTS.md
+AGENTS.override.md
+**/AGENTS.override.md
+.codex
+**/.codex
+.agents
+**/.agents
+.agent
+**/.agent
+**/CODEX_PROMPT*.md
+**/WORK_PROMPT*.md
+**/WORK_LEARNING_GUIDE.md
+**/START_HERE.md
+**/docs/prompts
+WORKFLOW.md
+WORK_INSTRUCTIONS.md
+CODEX_INSTRUCTIONS.md
+TicketFlow_*.zip
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/node_modules
+**/logs
+**/*.log
+infra/data
+infra/mysql/data
+infra/redis/data
+load-tests/raw-results
+# Do not exclude target globally: a later Dockerfile may intentionally COPY a built jar.
+# If Docker builds with a subdirectory context or Dockerfile-specific ignore file,
+# preserve these exclusions in that actual context too.

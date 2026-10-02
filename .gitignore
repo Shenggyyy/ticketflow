@@ -1,0 +1,58 @@
+# Local development/teaching assistants. These are not product runtime assets.
+# Keep every new personal assistant rule/prompt under .local/.
+/.local/
+AGENTS.md
+AGENTS.override.md
+/.codex/
+/.agents/
+/.agent/
+CODEX_PROMPT*.md
+WORK_PROMPT*.md
+WORK_LEARNING_GUIDE.md
+/START_HERE.md
+/docs/prompts/
+/WORKFLOW.md
+/WORK_INSTRUCTIONS.md
+/CODEX_INSTRUCTIONS.md
+
+# Do not accidentally commit downloaded preparation archives.
+/TicketFlow_*.zip
+
+# Secrets and machine-specific environment files. Keep sanitized examples.
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.jks
+
+# Java build output. Maven Wrapper files remain eligible for tracking.
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# Frontend and coverage output. Dependency lockfiles remain eligible.
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Local runtime data and reports
+logs/
+*.log
+/infra/data/
+/infra/mysql/data/
+/infra/redis/data/
+/load-tests/raw-results/
+
+# Editors and operating systems
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Ordinary dependency lockfiles, Maven Wrapper and selected benchmark summaries are tracked.
