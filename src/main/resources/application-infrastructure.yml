@@ -1,4 +1,15 @@
 ticketflow:
+  security:
+    jwt-key: ${JWT_KEY:}
+    issuer: ticketflow
+    audience: ticketflow-api
+    access-minutes: 10
+    refresh-days: 7
+    secure-cookies: true
+    allowed-origins: []
+    admin-bootstrap-enabled: ${ADMIN_BOOTSTRAP_ENABLED:false}
+    admin-email: ${ADMIN_BOOTSTRAP_EMAIL:}
+    admin-password: ${ADMIN_BOOTSTRAP_PASSWORD:}
   infrastructure:
     database:
       host: ${DB_HOST:}

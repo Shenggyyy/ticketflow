@@ -1,0 +1,13 @@
+CREATE TABLE users (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    email_normalized VARCHAR(254) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    display_name VARCHAR(80) NOT NULL,
+    role VARCHAR(16) NOT NULL DEFAULT 'USER',
+    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    CONSTRAINT uq_users_email UNIQUE (email_normalized),
+    CONSTRAINT ck_users_role CHECK (role IN ('USER', 'ADMIN')),
+    CONSTRAINT ck_users_status CHECK (status IN ('ACTIVE', 'DISABLED'))
+) ENGINE=InnoDB;

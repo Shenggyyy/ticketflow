@@ -39,6 +39,7 @@ class ApplicationInfrastructureIT {
 
     @DynamicPropertySource
     static void infrastructure(DynamicPropertyRegistry properties) {
+        properties.add("ticketflow.security.jwt-key", () -> com.ticketflow.support.DatabaseIntegrationTest.JWT_KEY);
         properties.add("ticketflow.infrastructure.database.host", MYSQL::getHost);
         properties.add("ticketflow.infrastructure.database.port", () -> MYSQL.getMappedPort(3306));
         properties.add("ticketflow.infrastructure.database.name", MYSQL::getDatabaseName);
@@ -66,7 +67,8 @@ class ApplicationInfrastructureIT {
         assertThat(jdbc.queryForObject("SELECT @@session.time_zone", String.class)).isEqualTo("+00:00");
         assertThat(jdbc.queryForObject("SELECT ENGINE FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'platform_metadata'", String.class))
                 .isEqualTo("InnoDB");
-        assertThat(flyway.info().applied()).hasSize(1);
+        assertThat(flyway.info().applied().length).isGreaterThanOrEqualTo(2);
+        assertThat(flyway.info().pending()).isEmpty();
         new TransactionTemplate(transactions).execute(status -> {
             jdbc.update("INSERT INTO platform_metadata (metadata_key, metadata_value) VALUES (?, ?)",
                     "rollback_probe", "synthetic");
@@ -83,7 +85,7 @@ class ApplicationInfrastructureIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.components").doesNotExist());
-        mockMvc.perform(get("/actuator/env")).andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/v1/auth/register")).andExpect(status().isNotFound());
+        mockMvc.perform(get("/actuator/env")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/auth/register")).andExpect(status().isUnauthorized());
     }
 }

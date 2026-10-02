@@ -17,7 +17,9 @@ class MySqlMigrationIT {
                     .dataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword())
                     .cleanDisabled(true).load();
 
-            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
+            int expected = flyway.info().pending().length;
+            assertThat(expected).isGreaterThanOrEqualTo(2);
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(expected);
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             flyway.validate();
             try (var connection = DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());

@@ -6,9 +6,9 @@
 
 ## 当前状态
 
-已实现 M0 工程底座：可启动 Spring Boot 应用、经过校验的环境配置、MySQL/Flyway、Redis 诊断、Docker Compose、单元/集成测试底座和 CI 配置。
+已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M1–M24 的业务能力仍是计划；当前没有认证或票务接口。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2–M24 的票务能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -24,7 +24,7 @@ TicketFlow 是独立设计的 Java 后端项目，面向指定座位的活动售
 
 已实现后端使用 Java 21、Spring Boot 4.1.1、MyBatis Starter 4.0.0。固定 Boot BOM 管理 Flyway 12.4.0（含 `flyway-mysql`）、Connector/J 9.7.0、Jupiter 6.0.3、Mockito 5.23.0 和 Testcontainers 2.0.5。Maven Wrapper 3.3.4 固定 Maven 3.9.11，并校验分发包 SHA-256。容器固定 MySQL 8.4.11、Redis 8.10.2 和 Temurin 21.0.10_7 JRE。
 
-Spring Security、React/TypeScript 演示、RocketMQ 和 V3 组件在对应 Milestone 引入；不使用 JPA 数据层。
+Spring Security 使用 Boot 管理的版本与 Nimbus JWT Resource Server。React/TypeScript 演示、RocketMQ 和 V3 组件在对应 Milestone 引入；不使用 JPA 数据层。
 
 ## 需要实现并验证的核心保证
 
@@ -60,7 +60,8 @@ bash ./mvnw spring-boot:run
 
 ```powershell
 Copy-Item .env.example .env
-# 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD。
+# 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD、JWT_KEY。
+# 本地生成 JWT_KEY：[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
@@ -76,7 +77,7 @@ POSIX 使用 `cp .env.example .env` 和 `bash ./mvnw` 完成等义步骤。Compo
 | `test` | 相同基础设施配置；集成 fixture 提供随机端口及合成凭据 |
 | `production` | 必须显式提供基础设施配置；仅为配置基线 |
 
-宿主必填值：`DB_HOST`、`DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD`。端口、连接池、Redis 超时与关闭宽限期见 `.env.example`；非法配置启动失败。配置对象输出会隐藏凭据。连接使用 UTC，Flyway 禁止 clean 和 baseline-on-migrate。已提交并共享的迁移通过新增版本演进。
+宿主必填值：`DB_HOST`、`DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD`、`JWT_KEY`。端口、连接池、Redis 超时与关闭宽限期见 `.env.example`；非法配置启动失败。配置对象输出会隐藏凭据。连接使用 UTC，Flyway 禁止 clean 和 baseline-on-migrate。已提交并共享的迁移通过新增版本演进。
 
 运行时 Dockerfile 只复制 `target/ticketflow.jar` 和健康探针，使用 UID/GID 10001，健康接口只显示聚合结果。构建 jar 后，可复现 Compose 持久性/镜像检查：
 
@@ -87,6 +88,16 @@ pwsh -File ./infra/verify-compose.ps1
 该验证使用全新项目、随机宿主端口和合成凭据；重启 MySQL/Redis，检查数据与恢复，只清理自己创建的容器/数据卷。此 helper 在 Windows 和 POSIX 均要求 PowerShell 7。
 
 GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/**` 的 push、pull request 和手动运行。Linux job 执行集成套件及 Compose/镜像检查。写出 workflow 不代表远端 CI 已成功；push 后查看真实 Actions 结果。
+
+## 身份 API
+
+邮箱身份采用去除首尾空白、ASCII 小写策略，不按邮箱提供商改写点号或加号。密码长度 12–128 字符，使用 Spring Security 带版本格式的加盐 PBKDF2 编码器。API 响应中的所有 ID 都是字符串。
+
+浏览器在认证流程前携带 credentials 请求 `GET /api/v1/auth/csrf`，保留其 HttpOnly `XSRF-TOKEN` cookie，并将响应中经过掩码处理的 `token` 放进 `X-XSRF-TOKEN` 请求头；注册、登录、刷新和退出都需要此保护。注册只接受 `email`、`password`、`displayName`，登录只接受 `email`、`password`；未知字段（含 `role`）会被拒绝。
+
+登录与刷新返回有效期 10 分钟的 Bearer access token，并设置 7 天、HttpOnly、SameSite=Strict 的 refresh cookie，路径为 `/api/v1/auth`。除 `local` 外 cookie 均为 Secure。access token 保存在内存，通过 `Authorization: Bearer ...` 调用 `GET /api/v1/me` 等受保护接口。刷新 token 只可轮换一次；重放、过期和退出会撤销 family。退出撤销刷新能力；已签发 access token 保留其短暂有效期，账户禁用则会拒绝后续认证请求。
+
+`JWT_KEY` 必填：在本地生成至少 32 字节的密码学随机值，Base64 编码后从源码之外注入。CORS 只显式允许 local 的 5173 端口 loopback 来源，其他 profile 默认不接受跨域。管理员引导仅可在 `local` 通过 `ADMIN_BOOTSTRAP_ENABLED`、`ADMIN_BOOTSTRAP_EMAIL`、`ADMIN_BOOTSTRAP_PASSWORD` 显式开启；不会将已有 USER 提权，也不会替换已有管理员密码。
 
 ## 参考与归属
 

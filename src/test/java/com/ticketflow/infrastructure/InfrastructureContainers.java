@@ -6,14 +6,14 @@ import java.util.UUID;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.mysql.MySQLContainer;
 
-final class InfrastructureContainers {
+public final class InfrastructureContainers {
 
-    static final String REDIS_PASSWORD = UUID.randomUUID().toString();
+    public static final String REDIS_PASSWORD = UUID.randomUUID().toString();
 
     private InfrastructureContainers() {
     }
 
-    static MySQLContainer mysql() {
+    public static MySQLContainer mysql() {
         return new MySQLContainer(requiredImage("mysql"))
                 .withDatabaseName("ticketflow_test")
                 .withUsername("ticketflow_test")
@@ -21,7 +21,7 @@ final class InfrastructureContainers {
                 .withStartupTimeout(Duration.ofMinutes(2));
     }
 
-    static GenericContainer<?> redis() {
+    public static GenericContainer<?> redis() {
         return new GenericContainer<>(requiredImage("redis"))
                 .withExposedPorts(6379).withEnv("REDIS_PASSWORD", REDIS_PASSWORD)
                 .withCommand("sh", "-c", "exec redis-server --requirepass \"$REDIS_PASSWORD\"")

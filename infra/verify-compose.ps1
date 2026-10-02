@@ -8,6 +8,7 @@ $taskComposeArgs = @('--project-name', $taskProject, '--env-file', $taskEnvFile,
 $taskDatabaseSecret = [Guid]::NewGuid().ToString('N')
 $taskRedisSecret = [Guid]::NewGuid().ToString('N')
 $taskRootSecret = [Guid]::NewGuid().ToString('N')
+$taskJwtSecret = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 
 function Invoke-Compose {
     & docker compose @taskComposeArgs @args
@@ -33,6 +34,7 @@ DB_USERNAME=ticketflow
 DB_PASSWORD=$taskDatabaseSecret
 MYSQL_ROOT_PASSWORD=$taskRootSecret
 REDIS_PASSWORD=$taskRedisSecret
+JWT_KEY=$taskJwtSecret
 DB_PORT=$($taskPorts[0])
 REDIS_PORT=$($taskPorts[1])
 PORT=$($taskPorts[2])

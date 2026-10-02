@@ -6,9 +6,9 @@
 
 ## Status
 
-Implemented: the M0 engineering bootstrap — a runnable Spring Boot application, validated profiles, MySQL/Flyway, Redis diagnostics, Docker Compose, unit/integration test infrastructure and CI configuration.
+Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-Business capabilities in M1–M24 remain planned. There are no authentication or ticketing endpoints yet. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+Ticketing capabilities in M2–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -26,7 +26,7 @@ The plan has three versions:
 
 The implemented backend uses Java 21, Spring Boot 4.1.1 and MyBatis Starter 4.0.0. The pinned Boot BOM manages Flyway 12.4.0 (including `flyway-mysql`), Connector/J 9.7.0, Jupiter 6.0.3, Mockito 5.23.0 and Testcontainers 2.0.5. Maven Wrapper 3.3.4 selects Maven 3.9.11 and checks the distribution SHA-256. Container versions are MySQL 8.4.11, Redis 8.10.2 and Temurin 21.0.10_7 JRE.
 
-Spring Security, the React/TypeScript demo, RocketMQ and the V3 components are introduced in their planned milestones. No JPA data layer is used.
+Spring Security uses the Boot-managed version and its Nimbus JWT resource server. The React/TypeScript demo, RocketMQ and the V3 components are introduced in their planned milestones. No JPA data layer is used.
 
 ## Core design guarantees to implement and verify
 
@@ -62,7 +62,8 @@ For the full local infrastructure:
 
 ```powershell
 Copy-Item .env.example .env
-# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD and REDIS_PASSWORD in .env.
+# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD and JWT_KEY in .env.
+# Generate JWT_KEY locally: [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
@@ -78,7 +79,7 @@ On POSIX use `cp .env.example .env` and `bash ./mvnw` for the equivalent steps. 
 | `test` | Same infrastructure wiring; integration fixtures provide random ports and synthetic credentials |
 | `production` | Requires explicit infrastructure settings; configuration baseline only |
 
-Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
+Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`, `JWT_KEY`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
 
 The runtime Dockerfile copies only `target/ticketflow.jar` and the health probe, runs as UID/GID 10001, and publishes only aggregate health. To reproduce the Compose persistence/image checks after building the jar:
 
@@ -89,6 +90,16 @@ pwsh -File ./infra/verify-compose.ps1
 This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
 
 GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1-core`), `codex/**`, pull requests and manual runs. Its Linux job executes the integration suite and Compose/image checks. A workflow file is not evidence of a successful remote CI run; inspect the actual Actions result after pushing.
+
+## Identity API
+
+Email identity uses trimmed, lowercase ASCII addresses without provider-specific dot/plus rewriting. Passwords have 12–128 characters and use salted PBKDF2 through Spring Security's versioned encoder. All identifiers in API responses are strings.
+
+Fetch `GET /api/v1/auth/csrf` with browser credentials before every authentication flow. Preserve its HttpOnly `XSRF-TOKEN` cookie and send the returned masked `token` in `X-XSRF-TOKEN` on register, login, refresh and logout. Registration accepts only `email`, `password`, `displayName`; login accepts only `email`, `password`. Unknown properties (including `role`) are rejected.
+
+Login and refresh return a 10-minute Bearer access token and set a 7-day HttpOnly, SameSite=Strict refresh cookie scoped to `/api/v1/auth`. Cookies are Secure except in `local`. Keep access tokens in memory and send `Authorization: Bearer ...` to `GET /api/v1/me` and protected APIs. Refresh rotates once; replay, expiration and logout revoke the family. Logout revokes refresh access; previously issued access tokens retain their short lifetime unless the account is disabled. Disabled accounts are rejected on authenticated requests.
+
+`JWT_KEY` is required: locally generate at least 32 cryptographically random bytes, Base64 encode them, and supply the value outside source control. CORS permits explicit local loopback origins on port 5173; other profiles default to no cross-origin access. Administrator bootstrap is opt-in in `local` through `ADMIN_BOOTSTRAP_ENABLED`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`; it never promotes an existing USER or replaces an existing administrator's password.
 
 ## References and attribution
 
