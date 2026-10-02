@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-Ticketing capabilities in M2–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. Ticketing capabilities in M3–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -100,6 +100,12 @@ Fetch `GET /api/v1/auth/csrf` with browser credentials before every authenticati
 Login and refresh return a 10-minute Bearer access token and set a 7-day HttpOnly, SameSite=Strict refresh cookie scoped to `/api/v1/auth`. Cookies are Secure except in `local`. Keep access tokens in memory and send `Authorization: Bearer ...` to `GET /api/v1/me` and protected APIs. Refresh rotates once; replay, expiration and logout revoke the family. Logout revokes refresh access; previously issued access tokens retain their short lifetime unless the account is disabled. Disabled accounts are rejected on authenticated requests.
 
 `JWT_KEY` is required: locally generate at least 32 cryptographically random bytes, Base64 encode them, and supply the value outside source control. CORS permits explicit local loopback origins on port 5173; other profiles default to no cross-origin access. Administrator bootstrap is opt-in in `local` through `ADMIN_BOOTSTRAP_ENABLED`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`; it never promotes an existing USER or replaces an existing administrator's password.
+
+## Venue administration
+
+Use an ADMIN Bearer token for `POST/GET /api/v1/admin/venues`, `GET /venues/{id}`, `POST/GET /venues/{id}/sections`, `POST /sections/{id}/seats` and `GET /venues/{id}/layout` (all relative to `/api/v1/admin`). Venue creation accepts `name`, `address`, `timezone` (IANA); section creation accepts `name`, `displayOrder`. Seat creation accepts `{seats:[...]}` with `rowLabel`, `seatNumber`, `positionInRow`, `blockKey`, `xCoordinate`, `yCoordinate`, `enabled`. A seat batch belongs only to the path's section and is atomic.
+
+V1 bounds: 100 sections and 5,000 physical seats per venue, 1–100 seats per write, coordinates 0–10,000 with at most 3 decimals, venue list pages 1–100 items. Seat numbers and row positions are unique within a section/row. `blockKey` identifies contiguous blocks separated by aisles; physical seats carry no sale/hold status. Layout returns sections ordered by display order/ID and seats by row/position/ID using two queries regardless of seat count. Empty venues and sections are supported.
 
 ## References and attribution
 
