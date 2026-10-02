@@ -4,12 +4,14 @@ import java.sql.DriverManager;
 
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MySqlMigrationIT {
 
     @Test
+    @Timeout(180)
     void migratesAnEmptyDatabaseAndDoesNotRepeatTheMigration() throws Exception {
         try (var mysql = InfrastructureContainers.mysql()) {
             mysql.start();
