@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. Orders and settlement capabilities in M5–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. Settlement and capabilities in M6–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -121,7 +121,13 @@ An authenticated Bearer caller can `POST /api/v1/holds` with `{sessionId,seatIds
 
 `GET /api/v1/holds/{id}` returns the owner's hold, immutable item prices, original deadline and server time. `DELETE` cancels only unpaid holds, is replay safe, and hides another user's hold with 404. Holds default to 10 minutes (`HOLD_MINUTES`, 1–30); no order creation or client timer extends this deadline. An existing valid hold can outlast the sale-creation window. The scheduler scans at most 100 candidates every 15 seconds (`HOLD_CLEANUP_DELAY_MS`, 10,000–30,000), rechecks each under hold/ordered-seat locks, and only releases rows still HELD by that hold. Tests invoke workers explicitly with scheduling disabled. Expired rows may remain visibly HELD until cleanup; they are never eligible for late settlement.
 
-Hold lifecycle orchestration lives in `order.application`, using reservation application ports; order row locking joins this protocol when order persistence is introduced. Write transactions use READ COMMITTED, explicit point locks and a 3-second InnoDB lock wait. Only MySQL deadlock (1213) and lock-timeout (1205) failures retry the complete transaction, at most three attempts. Exhausted contention returns 503 separately from a 409 seat conflict. Eight-client functional races and real connection lock/deadlock tests establish bounded invariants, not capacity or throughput claims.
+Hold lifecycle orchestration lives in `order.application`, using reservation application ports. Every existing-hold lifecycle transaction locks the hold, its existing order if present, and ordered seat rows. Write transactions use READ COMMITTED, explicit point locks and a 3-second InnoDB lock wait. Only MySQL deadlock (1213) and lock-timeout (1205) failures retry the complete transaction, at most three attempts. Exhausted contention returns 503 separately from a 409 seat conflict. Eight-client functional races and real connection lock/deadlock tests establish bounded invariants, not capacity or throughput claims.
+
+## Order API
+
+`POST /api/v1/orders` accepts only `{holdId}` from an authenticated owner. It checks ACTIVE status, the original deadline and current ownership of every locked seat, copies hold prices and seat display snapshots, and uses checked integer addition. The hold remains ACTIVE while the order is PENDING_PAYMENT. A unique hold-to-order relationship and the hold lock arbitrate concurrent creation; repeated requests return the original order even after cancellation/expiration, without extending its deadline. No separate request key is needed: the owned hold is the operation's stable identity.
+
+`GET /api/v1/orders/{id}` and `GET /api/v1/me/orders?page=0&size=20` expose only owned orders; page size is 1–100. IDs and minor-unit amounts are decimal strings. `DELETE /api/v1/holds/{id}` cancels both the unpaid order and hold in one transaction. The existing expiry worker likewise expires both and safely releases seats. Deadline eligibility is enforced on writes even before scheduled cleanup catches up.
 
 ## References and attribution
 

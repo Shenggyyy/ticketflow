@@ -69,6 +69,18 @@ public class HoldService implements ReservationLifecycle {
         for(var item:hold.items().stream().sorted(Comparator.comparingLong(Item::sessionSeatId)).toList()) inventory.lockSeat(item.sessionSeatId());
     }
     @Override @Transactional(propagation=Propagation.MANDATORY)
+    public List<Seat> requireHeldSeats(Hold hold) {
+        List<Seat> result=new ArrayList<>();
+        if(hold.items().isEmpty() || hold.items().size()>4) throw new IllegalStateException("Invalid hold item count");
+        for(var item:hold.items().stream().sorted(Comparator.comparingLong(Item::sessionSeatId)).toList()) {
+            var seat=inventory.lockSeat(item.sessionSeatId());
+            if(seat==null || seat.sessionId!=hold.sessionId() || !"HELD".equals(seat.status) || !Objects.equals(seat.holdId,hold.id()) || seat.soldOrderItemId!=null)
+                throw ApiException.conflict("HOLD_INVENTORY_CHANGED","Inventory is no longer held by this hold");
+            result.add(new Seat(seat.id,seat.sectionName,seat.rowLabel,seat.seatNumber));
+        }
+        return List.copyOf(result);
+    }
+    @Override @Transactional(propagation=Propagation.MANDATORY)
     public void terminate(Hold hold,String targetState) {
         if(!Set.of("CANCELLED","EXPIRED").contains(targetState) || !"ACTIVE".equals(hold.status())) throw new IllegalStateException("Invalid hold termination");
         for(var item:hold.items()) inventory.release(item.sessionSeatId(),hold.id());
