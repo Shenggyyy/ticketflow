@@ -12,4 +12,6 @@ public interface VenueCatalog {
     record Layout(Venue venue, List<Section> sections) { }
     Venue requireVenue(long id);
     Layout layout(long id);
+    Venue lock(long id);
+    void freeze(long id);
 }

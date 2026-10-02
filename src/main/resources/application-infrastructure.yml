@@ -39,4 +39,5 @@ spring:
 
 mybatis:
   configuration:
+    local-cache-scope: STATEMENT
     map-underscore-to-camel-case: true

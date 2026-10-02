@@ -8,7 +8,7 @@
 
 已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取。M3–M24 的票务能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布。M4–M24 的预约与结算能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -104,6 +104,14 @@ GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/
 使用 ADMIN Bearer token 调用 `POST/GET /api/v1/admin/venues`、`GET /venues/{id}`、`POST/GET /venues/{id}/sections`、`POST /sections/{id}/seats`、`GET /venues/{id}/layout`（后续路径均相对 `/api/v1/admin`）。创建场馆接受 `name`、`address`、`timezone`（IANA）；创建分区接受 `name`、`displayOrder`。创建座位接受 `{seats:[...]}`，每项包含 `rowLabel`、`seatNumber`、`positionInRow`、`blockKey`、`xCoordinate`、`yCoordinate`、`enabled`。一批座位只属于路径指定的分区，整批原子写入。
 
 V1 上限：每场馆 100 分区、5,000 物理座位；每批写入 1–100 座位；坐标 0–10,000、最多 3 位小数；场馆列表每页 1–100 项。同分区同排的座号与位置均唯一。`blockKey` 表示由过道隔开的连续区块；物理座位没有销售/持有状态。布局按分区展示顺序/ID、座位排/位置/ID 排序，不论座位数量都只执行两次查询；支持空场馆与空分区。
+
+## 目录与发布
+
+ADMIN 通过 `POST /api/v1/admin/events` 创建活动（`name`、`description`、`category`、可选 HTTPS `posterUrl`），再通过 `POST /admin/events/{id}/sessions` 创建场次（`venueId`、`startTime`、`salesStartTime`、`salesEndTime`、IANA `timezone`）。时间必须带 UTC/offset，满足 `salesStartTime < salesEndTime <= startTime`；创建保持 DRAFT。管理员列表/详情可见草稿，公开 `GET /api/v1/events`、`/events/{id}`、`/events/{id}/sessions` 只显示已发布内容。活动/场馆列表采用从 0 开始的 `page` 与有界 `size`，每活动最多 100 个场次。
+
+`POST /api/v1/admin/sessions/{id}/price-tiers` 接受 `name`、`amountMinor`、`currency: "CNY"`、本场馆内不重复的 `sectionIds`。每分区每场次只有一个价格映射。单价范围 0–2,305,843,009,213,693,951 分，为四座总价预留边界；金额响应使用十进制字符串，避免浏览器精度丢失。同路径 `GET` 查询定价。`/api/v1/admin` 下 `POST /sessions/{id}/publish` 完整校验启用座位与价格，原子生成库存并冻结布局/定价；重复请求返回已发布场次，销售截止后拒绝发布，允许在开售前发布。
+
+`GET /api/v1/sessions/{id}/seats` 返回有序库存、几何、价格与版本，不返回持有人身份。同一物理座位在不同场次有独立库存。基础设施 profile 通过可替换 `Clock` 使用数据库 UTC 时间；保留微秒精度，场次响应提供当地 offset 展示。模块归属、快照与事务边界见[库存发布决策](docs/architecture/inventory-publication.md)。该流程不支持发布后布局编辑或已付费活动退款。
 
 ## 参考与归属
 

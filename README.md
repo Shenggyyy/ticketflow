@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. Ticketing capabilities in M3–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. Booking and settlement capabilities in M4–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -106,6 +106,14 @@ Login and refresh return a 10-minute Bearer access token and set a 7-day HttpOnl
 Use an ADMIN Bearer token for `POST/GET /api/v1/admin/venues`, `GET /venues/{id}`, `POST/GET /venues/{id}/sections`, `POST /sections/{id}/seats` and `GET /venues/{id}/layout` (all relative to `/api/v1/admin`). Venue creation accepts `name`, `address`, `timezone` (IANA); section creation accepts `name`, `displayOrder`. Seat creation accepts `{seats:[...]}` with `rowLabel`, `seatNumber`, `positionInRow`, `blockKey`, `xCoordinate`, `yCoordinate`, `enabled`. A seat batch belongs only to the path's section and is atomic.
 
 V1 bounds: 100 sections and 5,000 physical seats per venue, 1–100 seats per write, coordinates 0–10,000 with at most 3 decimals, venue list pages 1–100 items. Seat numbers and row positions are unique within a section/row. `blockKey` identifies contiguous blocks separated by aisles; physical seats carry no sale/hold status. Layout returns sections ordered by display order/ID and seats by row/position/ID using two queries regardless of seat count. Empty venues and sections are supported.
+
+## Catalog and publication
+
+ADMIN creates `POST /api/v1/admin/events` (`name`, `description`, `category`, optional HTTPS `posterUrl`), then `POST /admin/events/{id}/sessions` (`venueId`, `startTime`, `salesStartTime`, `salesEndTime`, IANA `timezone`). Dates require UTC/offset timestamps and satisfy `salesStartTime < salesEndTime <= startTime`; creation stays DRAFT. Admin list/detail routes expose drafts; public `GET /api/v1/events`, `/events/{id}`, `/events/{id}/sessions` expose published content only. Event/venue lists use zero-based `page`, bounded `size`; an event has at most 100 sessions.
+
+`POST /api/v1/admin/sessions/{id}/price-tiers` accepts `name`, `amountMinor`, `currency: "CNY"`, and distinct `sectionIds` from that venue. Each section has one price per session. Unit price is 0–2,305,843,009,213,693,951 minor units, bounded for four-seat totals; monetary responses use decimal strings to preserve browser precision. `GET` on the same route lists pricing. `POST /sessions/{id}/publish` under `/api/v1/admin` validates all enabled seats and prices, generates complete inventory and freezes layout/pricing atomically. Replay returns the published session; publishing after the sales deadline fails. Publication before sales open is allowed.
+
+`GET /api/v1/sessions/{id}/seats` returns ordered availability, geometry, price and version without holder identity. Sessions have separate inventory even when sharing physical seats. Infrastructure profiles use database UTC time through a replaceable `Clock`; timestamps retain microsecond precision and session responses include the local offset display. See [the inventory publication decision](docs/architecture/inventory-publication.md) for module ownership, snapshots and transaction boundaries. Published-layout editing and paid-event refunds are outside this flow.
 
 ## References and attribution
 

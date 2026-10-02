@@ -10,6 +10,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 
 @Service
 @Profile("infrastructure")
@@ -28,13 +29,21 @@ public class VenueService implements VenueCatalog {
     @Override public Venue requireVenue(long id) {
         var row = venues.venue(id); if (row == null) throw ApiException.hidden(); return view(row);
     }
+    @Override @Transactional(propagation=Propagation.MANDATORY)
+    public Venue lock(long id) {
+        var row=venues.lockVenue(id); if(row==null) throw ApiException.hidden(); return view(row);
+    }
+    @Override @Transactional(propagation=Propagation.MANDATORY)
+    public void freeze(long id) { lock(id); venues.freeze(id); }
     public List<Venue> list(int page, int size) {
         if (page < 0 || page > 10000 || size < 1 || size > 100) throw ApiException.invalid("Invalid pagination");
         return venues.venues(size, page * size).stream().map(this::view).toList();
     }
     @Transactional
     public Section createSection(long venueId, String name, int displayOrder) {
-        if (venues.lockVenue(venueId) == null) throw ApiException.hidden();
+        var locked=venues.lockVenue(venueId);
+        if (locked == null) throw ApiException.hidden();
+        if (locked.layoutFrozen) throw ApiException.conflict("LAYOUT_FROZEN", "Published venue layout is frozen");
         if (displayOrder < 0 || displayOrder > 10000) throw ApiException.invalid("Invalid display order");
         if (venues.sectionCount(venueId) >= 100) throw ApiException.conflict("LAYOUT_LIMIT", "Venue section limit reached");
         var row = new VenueMapper.SectionRow(); row.venueId = venueId; row.name = text(name, 80); row.displayOrder = displayOrder;
@@ -49,7 +58,8 @@ public class VenueService implements VenueCatalog {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<PhysicalSeat> addSeats(long sectionId, List<SeatInput> inputs) {
         var section = venues.section(sectionId); if (section == null) throw ApiException.hidden();
-        venues.lockVenue(section.venueId);
+        var locked=venues.lockVenue(section.venueId);
+        if (locked.layoutFrozen) throw ApiException.conflict("LAYOUT_FROZEN", "Published venue layout is frozen");
         if (inputs == null || inputs.isEmpty() || inputs.size() > 100) throw ApiException.invalid("Seat batch must contain 1–100 seats");
         if (venues.seatCount(section.venueId) + inputs.size() > 5000) throw ApiException.conflict("LAYOUT_LIMIT", "Venue seat limit reached");
         Set<String> numbers = new HashSet<>(); Set<String> positions = new HashSet<>();

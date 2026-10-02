@@ -6,7 +6,7 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface VenueMapper {
-    class VenueRow { public Long id; public String name; public String address; public String timezone; }
+    class VenueRow { public Long id; public String name; public String address; public String timezone; public boolean layoutFrozen; }
     class SectionRow { public Long id; public long venueId; public String name; public int displayOrder; }
     class SeatRow {
         public Long id; public long sectionId; public String rowLabel; public String seatNumber;
@@ -18,7 +18,8 @@ public interface VenueMapper {
     @Insert("INSERT INTO venues(name,address,timezone) VALUES(#{name},#{address},#{timezone})")
     @Options(useGeneratedKeys = true, keyProperty = "id") int insertVenue(VenueRow row);
     @Select("SELECT id,name,address,timezone FROM venues WHERE id=#{id}") VenueRow venue(long id);
-    @Select("SELECT id,name,address,timezone FROM venues WHERE id=#{id} FOR UPDATE") VenueRow lockVenue(long id);
+    @Select("SELECT id,name,address,timezone,layout_frozen FROM venues WHERE id=#{id} FOR UPDATE") VenueRow lockVenue(long id);
+    @Update("UPDATE venues SET layout_frozen=TRUE WHERE id=#{id}") int freeze(long id);
     @Select("SELECT id,name,address,timezone FROM venues ORDER BY id LIMIT #{size} OFFSET #{offset}")
     List<VenueRow> venues(@Param("size") int size, @Param("offset") int offset);
 
