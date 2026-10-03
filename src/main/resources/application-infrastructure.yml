@@ -1,4 +1,6 @@
 ticketflow:
+  payment:
+    simulator-enabled: ${PAYMENT_SIMULATOR_ENABLED:false}
   reservation:
     hold-minutes: ${HOLD_MINUTES:10}
     cleanup-delay-ms: ${HOLD_CLEANUP_DELAY_MS:15000}

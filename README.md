@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. Settlement and capabilities in M6–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. Ticket credentials/query, the UI and capabilities in M7–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -128,6 +128,12 @@ Hold lifecycle orchestration lives in `order.application`, using reservation app
 `POST /api/v1/orders` accepts only `{holdId}` from an authenticated owner. It checks ACTIVE status, the original deadline and current ownership of every locked seat, copies hold prices and seat display snapshots, and uses checked integer addition. The hold remains ACTIVE while the order is PENDING_PAYMENT. A unique hold-to-order relationship and the hold lock arbitrate concurrent creation; repeated requests return the original order even after cancellation/expiration, without extending its deadline. No separate request key is needed: the owned hold is the operation's stable identity.
 
 `GET /api/v1/orders/{id}` and `GET /api/v1/me/orders?page=0&size=20` expose only owned orders; page size is 1–100. IDs and minor-unit amounts are decimal strings. `DELETE /api/v1/holds/{id}` cancels both the unpaid order and hold in one transaction. The existing expiry worker likewise expires both and safely releases seats. Deadline eligibility is enforced on writes even before scheduled cleanup catches up.
+
+## Simulated payment API
+
+Set `PAYMENT_SIMULATOR_ENABLED=true` explicitly in `local`/`demo`/`test` to expose `POST /api/v1/payments/{orderId}/confirm` and `/fail`. The example local Compose configuration opts in; the application default is disabled. Production cannot enable the simulator, including when combined with a local profile. These routes require the authenticated owner and `Idempotency-Key`; omit the body or send `{}`. Unknown fields such as client amounts are rejected. No real payment provider, network call or funds are involved.
+
+Each failed attempt is persisted, leaves the valid hold/seat reservation intact, and can be retried with a new key until the original deadline. Same-key replay returns that attempt; a changed order/outcome with the key returns 409. Successful confirmation atomically writes the payment, PAID order, CONVERTED hold, SOLD seats and one minimal ticket entitlement per order item. Concurrent distinct keys cannot settle twice; after payment a new key returns the recorded successful attempt. The final eligibility check uses fresh server time after lifecycle locks; `now >= deadline` rejects late settlement. The original key and owned order reads recover a lost response. Credential display and ticket queries follow in M7.
 
 ## References and attribution
 

@@ -8,7 +8,7 @@
 
 已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消。M6–M24 的结算和后续能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7–M24 的票凭证/查询、UI 和后续能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -126,6 +126,12 @@ ADMIN 通过 `POST /api/v1/admin/events` 创建活动（`name`、`description`�
 `POST /api/v1/orders` 仅接受已认证 owner 的 `{holdId}`。服务端检查 ACTIVE 状态、原 deadline 和每个已锁座位的当前归属，复制 hold 价格与座位展示快照，并用整数溢出检查加总。订单为 PENDING_PAYMENT 时 hold 仍为 ACTIVE。唯一 hold/订单关系与 hold 行锁协调并发下单；重复请求返回原订单，包括取消/到期后的状态，不续期。无需另一个请求 key：归属明确的 hold 是该操作的稳定身份。
 
 `GET /api/v1/orders/{id}` 和 `GET /api/v1/me/orders?page=0&size=20` 只展示本人订单；分页大小为 1–100。ID 与最小货币单位金额均为十进制字符串。`DELETE /api/v1/holds/{id}` 在同一事务中取消未付款订单和 hold；原过期任务也统一标记二者到期并安全释放座位。即使清理尚未执行，写入口仍强制检查 deadline。
+
+## 模拟支付 API
+
+在 `local`/`demo`/`test` 中显式设置 `PAYMENT_SIMULATOR_ENABLED=true`，才开放 `POST /api/v1/payments/{orderId}/confirm` 和 `/fail`。示例本地 Compose 显式启用；应用默认关闭。生产 profile 不允许启用，包括与 local 混用时。这些接口要求已认证 owner 和 `Idempotency-Key`；不传 body 或传 `{}`，客户端金额等未知字段被拒绝。没有真实支付提供方、网络调用或资金流动。
+
+每次失败尝试持久化，仍有效的 hold 和座位保持不变，可用新 key 重试到原 deadline。同 key 重放返回原尝试；同 key 改订单/结果返回 409。成功确认在同一事务中写入支付、PAID 订单、CONVERTED hold、SOLD 座位，以及每个订单项唯一的最小票权益。不同 key 并发不能重复结算；已付款后新 key 返回已有成功尝试。最终资格检查在生命周期行锁之后读取新服务端时间，`now >= deadline` 拒绝迟到支付。响应丢失可用原 key 或本人订单查询恢复结果。票凭证展示和查询在 M7 完成。
 
 ## 参考与归属
 

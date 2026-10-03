@@ -25,4 +25,6 @@ public interface InventoryMapper {
     int hold(@Param("id") long id,@Param("holdId") long holdId);
     @Update("UPDATE session_seats SET status='AVAILABLE',hold_id=NULL,version=version+1 WHERE id=#{id} AND status='HELD' AND hold_id=#{holdId} AND sold_order_item_id IS NULL")
     int release(@Param("id") long id,@Param("holdId") long holdId);
+    @Update("UPDATE session_seats SET status='SOLD',sold_order_item_id=#{itemId},version=version+1 WHERE id=#{id} AND status='HELD' AND hold_id=#{holdId} AND sold_order_item_id IS NULL")
+    int sell(@Param("id") long id,@Param("holdId") long holdId,@Param("itemId") long itemId);
 }

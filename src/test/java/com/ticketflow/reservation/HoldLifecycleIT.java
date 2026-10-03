@@ -19,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import static org.assertj.core.api.Assertions.*;
 
 @Import(HoldLifecycleIT.ControlledTime.class)
+@org.springframework.boot.test.context.SpringBootTest(properties="ticketflow.payment.simulator-enabled=true")
 class HoldLifecycleIT extends DatabaseIntegrationTest {
     @TestConfiguration(proxyBeanMethods=false)
     static class ControlledTime { @Bean @Primary MutableClock controlledClock() { return new MutableClock(Instant.parse("2026-10-02T10:00:00Z")); } }
@@ -29,6 +30,8 @@ class HoldLifecycleIT extends DatabaseIntegrationTest {
     @Autowired SessionPublisher publisher;
     @Autowired HoldService holds;
     @Autowired HoldLifecycleService lifecycle;
+    @Autowired com.ticketflow.order.application.OrderService orders;
+    @Autowired com.ticketflow.order.application.CheckoutService checkout;
     @Autowired AccountService accounts;
     @Autowired JdbcTemplate jdbc;
     @BeforeEach void resetTime() { clock.set(Instant.parse("2026-10-02T10:00:00Z")); }
@@ -77,9 +80,8 @@ class HoldLifecycleIT extends DatabaseIntegrationTest {
     @Test void convertedAndSoldInventoryCannotBeCancelledOrExpired() {
         var fixture=fixture(); long owner=user();
         var hold=holds.create(owner,fixture.sessionId(),fixture.seats(),key());
-        // Synthetic terminal state fixture: the payment module is not introduced in this milestone.
-        jdbc.update("UPDATE seat_holds SET status='CONVERTED' WHERE id=?",hold.id());
-        jdbc.update("UPDATE session_seats SET status='SOLD',sold_order_item_id=id WHERE session_id=?",fixture.sessionId());
+        var order=orders.create(owner,Long.parseLong(hold.id()));
+        checkout.simulate(owner,Long.parseLong(order.id()),key(),com.ticketflow.payment.application.PaymentGateway.Outcome.SUCCEEDED);
         assertThatThrownBy(()->lifecycle.cancel(owner,Long.parseLong(hold.id()))).isInstanceOf(ApiException.class)
                 .extracting(error->((ApiException)error).code()).isEqualTo("HOLD_SETTLED");
         clock.set(hold.expiresAt()); lifecycle.expire(Long.parseLong(hold.id())); lifecycle.sweep();

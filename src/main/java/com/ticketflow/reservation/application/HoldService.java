@@ -81,6 +81,14 @@ public class HoldService implements ReservationLifecycle {
         return List.copyOf(result);
     }
     @Override @Transactional(propagation=Propagation.MANDATORY)
+    public void settle(Hold hold,List<SoldItem> items) {
+        if(!"ACTIVE".equals(hold.status()) || !items.stream().map(SoldItem::sessionSeatId).sorted().toList().equals(hold.items().stream().map(Item::sessionSeatId).sorted().toList()))
+            throw new IllegalStateException("Invalid hold settlement");
+        for(var item:items.stream().sorted(Comparator.comparingLong(SoldItem::sessionSeatId)).toList())
+            if(inventory.sell(item.sessionSeatId(),hold.id(),item.orderItemId())!=1) throw new IllegalStateException("Sold inventory invariant failed");
+        if(holds.terminate(hold.id(),"CONVERTED")!=1) throw new IllegalStateException("Hold conversion invariant failed");
+    }
+    @Override @Transactional(propagation=Propagation.MANDATORY)
     public void terminate(Hold hold,String targetState) {
         if(!Set.of("CANCELLED","EXPIRED").contains(targetState) || !"ACTIVE".equals(hold.status())) throw new IllegalStateException("Invalid hold termination");
         for(var item:hold.items()) inventory.release(item.sessionSeatId(),hold.id());
