@@ -21,6 +21,7 @@ export default function App() {
   const [pendingHold, setPendingHold] = useState<{ sessionId: string; seatIds: string[] } | null>(null);
   const [receivedAt, setReceivedAt] = useState(0), [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(true), [privateLoading, setPrivateLoading] = useState(false);
   const busyRef = useRef(false);
   const [register, setRegister] = useState(false), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [name, setName] = useState('');
   const navigate = (next: Route) => { location.hash = next; setRoute(next); };
@@ -39,16 +40,17 @@ export default function App() {
       }
       identity.current = account?.id ?? null; setUser(account);
     });
-    api.get<Event[]>('/events', false).then(setEvents).catch(() => setError('Catalog unavailable. Please reload.'));
+    api.get<Event[]>('/events', false).then(setEvents).catch(() => setError('Catalog unavailable. Please reload.')).finally(() => setCatalogLoading(false));
     api.refresh().catch(failure => { if (!(failure instanceof ApiError && [401, 403].includes(failure.status))) setError('Session recovery unavailable. You can still browse events.'); });
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => { window.removeEventListener('hashchange', changed); clearInterval(timer); api.onSession(() => {}); };
   }, []);
   useEffect(() => {
     if (!user || !['orders', 'tickets'].includes(route)) return;
-    const actor = user.id; let alive = true;
-    if (route === 'orders') api.get<Order[]>('/me/orders').then(value => { if (alive && identity.current === actor) setOrders(value); }).catch(() => { if (alive) setError('Orders unavailable. Please retry.'); });
-    else api.get<Ticket[]>('/me/tickets').then(value => { if (alive && identity.current === actor) setTickets(value); }).catch(() => { if (alive) setError('Tickets unavailable. Please retry.'); });
+    const actor = user.id; let alive = true; setPrivateLoading(true);
+    const finished = () => { if (alive) setPrivateLoading(false); };
+    if (route === 'orders') api.get<Order[]>('/me/orders').then(value => { if (alive && identity.current === actor) setOrders(value); }).catch(() => { if (alive) setError('Orders unavailable. Please retry.'); }).finally(finished);
+    else api.get<Ticket[]>('/me/tickets').then(value => { if (alive && identity.current === actor) setTickets(value); }).catch(() => { if (alive) setError('Tickets unavailable. Please retry.'); }).finally(finished);
     return () => { alive = false; };
   }, [route, user?.id]);
   useEffect(() => () => { if (qr) URL.revokeObjectURL(qr); }, [qr]);
@@ -139,8 +141,8 @@ export default function App() {
             {order && <button disabled={busy} onClick={() => void run(async () => { setOrder(await api.get<Order>(`/orders/${order.id}`)); setHold(await api.get<Hold>(`/holds/${hold.id}`)); setReceivedAt(Date.now()); })}>Refresh order status</button>}
             {order?.status === 'PAID' && <button className="primary" onClick={() => navigate('tickets')}>View my tickets</button>}
           </div></section>}
-        <div className="section-heading"><div><p className="eyebrow">ON THE CALENDAR</p><h2>Explore events</h2></div><span>{events.length} published events</span></div>
-        {events.length === 0 ? <div className="empty panel"><h3>No published events yet.</h3><p>An administrator can create and publish synthetic events using the documented API demo.</p></div> :
+        <div className="section-heading"><div><p className="eyebrow">ON THE CALENDAR</p><h2>Explore events</h2></div><span>{events.length} events shown</span></div>
+        {catalogLoading ? <div className="empty panel" aria-live="polite">Loading events…</div> : events.length === 0 ? <div className="empty panel"><h3>No published events yet.</h3><p>An administrator can create and publish synthetic events using the documented API demo.</p></div> :
           <div className="event-grid">{events.map((item, index) => <button key={item.id} className={'event-card tone-' + index % 3} disabled={busy || !!pendingHold} onClick={() => void run(() => pickEvent(item))}><div className="event-art"><span>{item.category}</span><strong>{String(index + 1).padStart(2, '0')}</strong><i aria-hidden="true">↗</i></div><div className="event-copy"><h3>{item.name}</h3><p>{item.description.slice(0, 100)}</p><span>Choose a session →</span></div></button>)}</div>}
         {event && <section className="session-panel panel"><p className="eyebrow">{event.category}</p><h2>{event.name}</h2><p>{event.description}</p><div className="session-list">{sessions.map(item => <button key={item.id} disabled={busy || !!pendingHold} className={session?.id === item.id ? 'selected-session' : ''} onClick={() => void run(() => pickSession(item))}><strong>{sessionTime(item.startTime, item.timezone)}</strong><span>Sales {sessionTime(item.salesStartTime, item.timezone)} — {sessionTime(item.salesEndTime, item.timezone)}</span></button>)}</div></section>}
         {session && <section className="panel seat-panel"><div className="section-heading"><div><p className="eyebrow">CHOOSE 1–4 SEATS</p><h2>Make it a group.</h2></div><button disabled={busy} onClick={() => void run(reloadSeats)}>Refresh seats</button></div>
@@ -150,7 +152,7 @@ export default function App() {
         </section>}
       </>}
       {['orders', 'tickets'].includes(route) && <><div className="section-heading"><div><p className="eyebrow">YOUR TICKETFLOW</p><h1>{route === 'orders' ? 'My orders' : 'My tickets'}</h1></div></div>
-        {!user ? <div className="empty panel"><h3>Sign in to see your bookings.</h3><button className="primary" onClick={() => navigate('account')}>Sign in</button></div> : route === 'orders' ?
+        {!user ? <div className="empty panel"><h3>Sign in to see your bookings.</h3><button className="primary" onClick={() => navigate('account')}>Sign in</button></div> : privateLoading ? <div className="empty panel" aria-live="polite">Loading your bookings…</div> : route === 'orders' ?
           orders.length === 0 ? <div className="empty panel">No orders yet. Find an event to get started.</div> : <div className="list-grid">{orders.map(item => <article className="panel" key={item.id}><p className="eyebrow">ORDER {item.id} · SESSION {item.sessionId}</p><h2>{money(item.totalAmountMinor, item.currency)}</h2><p>{item.status}</p><p>{item.items.map(seat => `${seat.sectionName} ${seat.rowLabel}${seat.seatNumber}`).join(' · ')}</p><button disabled={busy} onClick={() => void run(() => resume(item))}>{item.status === 'PENDING_PAYMENT' ? 'Continue booking' : 'View booking'}</button></article>)}</div> :
           tickets.length === 0 ? <div className="empty panel">No tickets yet. Tickets appear after a successful simulated payment.</div> : <div className="list-grid">{tickets.map(item => <article className="panel ticket-card" key={item.id}><p className="eyebrow">{item.status} · TICKET {item.id}</p><h2>{item.eventName}</h2><p>{sessionTime(item.startTime, item.timezone)}</p><p>{item.venueName} · {item.sectionName} · {item.rowLabel}{item.seatNumber}</p><p>{money(item.unitAmountMinor, item.currency)}</p><button disabled={busy || item.status !== 'ISSUED'} onClick={() => void run(() => showTicket(item))}>Show ticket</button></article>)}</div>}
       </>}

@@ -8,7 +8,7 @@
 
 已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8 增加 React 购票演示与文档化管理员合成数据 API 示例。M9–M24 仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8 增加 React 购票演示与文档化管理员合成数据 API 示例。M9 增加错误分类、有界入口预算、脱敏 JSON 关联日志、真实查询计划比较、完整 HTTP/数据库及失败/竞争测试、OpenAPI 和架构说明。V1（M0–M9）已实现，V2/V3（M10–M24）仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论；规格还描述了计划中的扩展。
 
 ## 产品方向
 
@@ -26,7 +26,7 @@ TicketFlow 是独立设计的 Java 后端项目，面向指定座位的活动售
 
 Spring Security 使用 Boot 管理的版本与 Nimbus JWT Resource Server。前端固定 React 19.3.0、TypeScript 7.0.2、Vite 8.3.2、Playwright 1.63.0、Node 24.19.0 和 pnpm 11.25.0。RocketMQ 与 V3 组件仍是计划；不使用 JPA 数据层。
 
-## 需要实现并验证的核心保证
+## 核心设计保证
 
 一个场次座位不能重复售出；一组座位全持有或全失败；订单保存服务端价格快照且不延长 hold 期限；请求重放不产生重复结算效果。Redis 缓存与实时 UI 状态不能覆盖权威库存校验。
 
@@ -91,7 +91,7 @@ GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/
 
 ## 网页演示与合成管理员操作
 
-安装 Node 24.19.0 和 pnpm 11.25.0。在 `frontend/` 执行 `pnpm install --frozen-lockfile`、`pnpm test`、`pnpm build`、`pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 开发代理将 `/api` 转发到 `http://127.0.0.1:8080`；复制 `frontend/.env.example` 为 `frontend/.env` 可配置后端地址或公开的 `VITE_API_BASE_URL`。前端环境变量公开，不能放密钥或凭证。部署前端需要同源 `/api` 反向代理，或 HTTPS API 与精确 CORS origin；Vite 代理只用于开发。
+安装 Node 24.19.0 和 pnpm 11.25.0（需要时执行 `npm install --global pnpm@11.25.0`）。在 `frontend/` 执行 `pnpm install --frozen-lockfile`、`pnpm test`、`pnpm build`、`pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 开发代理将 `/api` 转发到 `http://127.0.0.1:8080`；复制 `frontend/.env.example` 为 `frontend/.env` 可配置后端地址或公开的 `VITE_API_BASE_URL`。前端环境变量公开，不能放密钥或凭证。部署前端需要同源 `/api` 反向代理，或 HTTPS API 与精确 CORS origin；Vite 代理只用于开发。Compose 的 CORS 通过 `ALLOWED_ORIGINS` 配置，宿主 Spring 进程直接使用 `TICKETFLOW_SECURITY_ALLOWED_ORIGINS`。
 
 在根 `.env` 启用本地管理员 bootstrap，填写自己的合成邮箱/密码，按前述方式启动 Compose。执行 `pwsh -File ./infra/demo-synthetic.ps1`，通过凭证提示登录 ADMIN API。脚本创建场馆、分区、八个物理座位、活动、场次、CNY 价格档并原子发布，只返回资源 ID。重复运行创建另一套独立示例，不提升已有 USER 权限。不要对真实数据运行该示例。
 
@@ -106,7 +106,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和三个真实浏览器流程（结算、交叠组竞争、响应丢失重试/移动布局），再验证重启持久化并清理自己的资源。合成座位图截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
+Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和四个真实浏览器检查（结算、交叠组竞争、响应丢失重试/移动布局、编码认证路径 CSRF/预算），再验证重启持久化并清理自己的资源。合成座位图截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
 ## 身份 API
 
@@ -159,6 +159,30 @@ ADMIN 通过 `POST /api/v1/admin/events` 创建活动（`name`、`description`�
 `TICKET_CREDENTIAL_KEY` 必填，是独立的 Base64 编码 32 字节密钥。应与数据库备份安全保管，重启时保持不变；JWT 轮换不影响票凭证。丢失或任意替换该密钥会使既有凭证无法读取，密钥轮换需要另行设计迁移。票码使用 32 随机字节，数据库只保存 SHA-256 哈希和 AES-GCM 密文，使用每次新的 IV 及票/owner 关联数据。票码不进入日志或列表响应。二维码使用 ZXing core 3.5.4，加密使用 Java 21 标准 Cipher。
 
 M7 升级保留 M6 已付款权益的 ID 和订单项/座位唯一关系。既有展示字段在迁移时快照，凭证在首次获授权的详情请求中只初始化一次。新结算在原事务中创建票、展示快照和受保护凭证；失败整体回滚。并发重复出票返回既有权益，不新增另一份。
+
+## API、架构和 V1 验证
+
+[OpenAPI 3.1.1](docs/openapi.json) 描述 37 个真实 API 操作、schema、请求/响应示例、稳定错误、JWT/CSRF Cookie 和模拟器限制。它是静态契约，不增加运行时 Swagger 依赖。`OpenApiContractIT` 与真实 Spring MVC 方法/路径逐项比较并检查本地引用。可从仓库根目录独立校验：
+
+```sh
+pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=spec
+```
+
+[核心架构](docs/architecture/v1-core.md)、[发布协议](docs/architecture/inventory-publication.md)、[查询计划](docs/architecture/query-plans.md) 解释真实模块、ER、事务、锁和时间规则。错误区分 400/401/403/404/405/409/415/429/500/503，返回安全 code/message/request ID；429 含 `Retry-After`。业务响应未知时不要换新 key 盲重试。ECS JSON 请求日志只包含清洗的关联 ID、路由模板、method、状态和耗时，不输出原始 URI/query/header/body 或凭证。
+
+单实例固定窗口默认每 socket IP 每分钟 30 次认证请求、每已认证账户每分钟 120 次写入、最多 10,000 个 key。`AUTH_REQUESTS_PER_MINUTE`、`WRITE_REQUESTS_PER_MINUTE`、`RATE_LIMIT_MAXIMUM_KEYS` 可用正数有界值配置。重启重置，不是分布式/公平准入，窗口边界允许突发，共享 NAT 认证流量可能受影响；默认预算是保护政策，不是容量测量。
+
+| 验证 | 实际范围 |
+|---|---|
+| Maven `test` | domain/config、密码/token/凭证规则、确定性的并发请求预算 |
+| Maven `-Pintegration verify` | 独立真实 MySQL/Redis；发布、hold/订单生命周期、归属、整数快照、幂等、付款/取消/到期竞争、旧任务与新 owner、真实死锁/整事务重试、故障回滚、M6→M7 票升级及查询计划 |
+| `FullWorkflowIT` | ADMIN HTTP 建数据 → USER 注册登录 → 成组 hold → 订单 → 模拟失败/并发成功 → 本人票，断言数据库 owner/金额/状态/副作用；Redis 暂停故障下的交叠组/付款/取消及恢复 |
+| 前端 `pnpm test` / `pnpm build` | 内存认证/CSRF、单次共享刷新、key 保留、精确金额/ID、429 等待提示；TypeScript 和生产 bundle |
+| `verify-compose.ps1 -Demo` | 真实管理员脚本、Chromium/本机 Edge UI、移动宽度、未知响应重放、依赖重启持久化、健康和非 root 镜像 |
+
+对获得访问授权的 `feat/v1-core` 干净 clone，执行 Maven 集成验证、安装/测试/构建锁定前端、安装 Playwright 浏览器、校验 OpenAPI，再执行 `pwsh -File ./infra/verify-compose.ps1 -Demo`。helper 自动生成合成秘密，使用独立随机端口/project，仅清理自身资源；此验证无需预先填写环境文件。缺少 Docker/浏览器/runtime 时测试会失败。CI 在 Ubuntu 按这些公开源码步骤执行；应检查真实运行结果，不能把 workflow 配置当作通过证据。
+
+V1 限制：仅模拟资金；没有退款、转让、核销或凭证密钥轮换流程；没有公平排队、候补、实时库存推送、MQ 或分布式限流。演示 UI 显示前 20 条活动/订单/票，可直接使用有界 API 分页。凭证密钥须跨重启/备份保留。Firefox/Safari、生产部署、对抗韧性和容量/压测没有验证结论；功能性竞争测试不是吞吐基准。
 
 ## 参考与归属
 

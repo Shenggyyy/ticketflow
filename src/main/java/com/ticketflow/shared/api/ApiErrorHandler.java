@@ -40,6 +40,16 @@ public class ApiErrorHandler {
         return response(400,"INVALID_INPUT","Request validation failed",request);
     }
 
+    @ExceptionHandler(org.springframework.web.bind.MissingServletRequestParameterException.class)
+    ResponseEntity<ErrorBody> parameter(Exception error, HttpServletRequest request) {
+        return response(400,"INVALID_INPUT","Request validation failed",request);
+    }
+
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    ResponseEntity<ErrorBody> media(Exception error, HttpServletRequest request) {
+        return response(415,"UNSUPPORTED_MEDIA_TYPE","Use application/json",request);
+    }
+
     @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
     ResponseEntity<ErrorBody> missing(Exception error, HttpServletRequest request) {
         return response(404, "NOT_FOUND", "Resource not found", request);

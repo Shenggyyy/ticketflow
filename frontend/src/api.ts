@@ -33,7 +33,9 @@ export class ApiClient {
   private async error(response: Response): Promise<never> {
     let body: { code?: string; message?: string; requestId?: string } = {};
     try { body = await response.json(); } catch { /* A proxy may return a non-JSON error. */ }
-    throw new ApiError(response.status, body.code ?? 'HTTP_ERROR', body.message ?? 'Request could not be completed', body.requestId ?? response.headers.get('X-Request-ID') ?? '');
+    const retry = response.headers.get('Retry-After');
+    const delay = response.status === 429 && retry && /^\d{1,5}$/.test(retry) ? ` Retry after ${retry} seconds.` : '';
+    throw new ApiError(response.status, body.code ?? 'HTTP_ERROR', (body.message ?? 'Request could not be completed') + delay, body.requestId ?? response.headers.get('X-Request-ID') ?? '');
   }
   private async send(path: string, options: RequestInit): Promise<Response> {
     try { return await this.transport(this.base + path, { ...options, credentials: 'include', cache: 'no-store' }); }

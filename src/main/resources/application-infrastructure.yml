@@ -1,4 +1,8 @@
 ticketflow:
+  rate-limit:
+    auth-per-minute: ${AUTH_REQUESTS_PER_MINUTE:30}
+    writes-per-minute: ${WRITE_REQUESTS_PER_MINUTE:120}
+    maximum-keys: ${RATE_LIMIT_MAXIMUM_KEYS:10000}
   ticket:
     credential-key: ${TICKET_CREDENTIAL_KEY:}
   payment:

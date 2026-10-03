@@ -110,3 +110,20 @@ test('lost hold response retries the exact committed request and mobile remains 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await page.getByRole('button', { name: 'Cancel booking' }).click();
 });
+test('encoded authentication paths retain CSRF and the same request budget', async () => {
+  const client = await request.newContext({ baseURL: process.env.TICKETFLOW_BACKEND_URL });
+  try {
+    const denied = await client.post('/api/v1/%61uth/login', { data: {} });
+    expect(denied.status()).toBe(403);
+    const csrf = await (await client.get('/api/v1/auth/csrf')).json();
+    const options = { data: { email: 'missing@synthetic.invalid', password }, headers: { [csrf.headerName]: csrf.token } };
+    let limited = false;
+    for (let i = 0; i < 60; i++) {
+      const response = await client.post('/api/v1/auth/login', options);
+      if (response.status() === 429) { limited = true; expect(response.headers()['retry-after']).toBeTruthy(); break; }
+      expect(response.status()).toBe(401);
+    }
+    expect(limited).toBeTruthy();
+    expect((await client.post('/api/v1/auth/%6cogin', options)).status()).toBe(429);
+  } finally { await client.dispose(); }
+});

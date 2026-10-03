@@ -96,6 +96,35 @@ class RowLockingIT extends DatabaseIntegrationTest {
         catch(SQLException error) { connection.rollback(); return error.getErrorCode(); }
     }
 
+    @Test void completeTransactionRetriesARealDeadlockWithoutPreservingRolledBackWrites() throws Exception {
+        var fixture=fixture(); long a=fixture.seats().get(0),b=fixture.seats().get(1);
+        var firstLocks=new CountDownLatch(2); var attempts=new java.util.concurrent.atomic.AtomicIntegerArray(2);
+        String prefix="retry-probe-"+UUID.randomUUID();
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var calls=new ArrayList<Future<Boolean>>();
+            for(int i=0;i<2;i++) {
+                int worker=i; long first=worker==0?a:b,second=worker==0?b:a;
+                calls.add(executor.submit(()->transactions.execute(()->{
+                    int attempt=attempts.incrementAndGet(worker);
+                    jdbc.queryForObject("SELECT id FROM session_seats WHERE id=? FOR UPDATE",Long.class,first);
+                    jdbc.update("INSERT INTO platform_metadata(metadata_key,metadata_value) VALUES(?,?)",prefix+worker,"attempt-"+attempt);
+                    if(attempt==1) {
+                        firstLocks.countDown();
+                        try { if(!firstLocks.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("Deadlock probe gate timed out"); }
+                        catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException("Interrupted probe"); }
+                    }
+                    // Intentional reverse lock order only in this isolated retry probe.
+                    jdbc.queryForObject("SELECT id FROM session_seats WHERE id=? FOR UPDATE",Long.class,second);
+                    return true;
+                })));
+            }
+            for(var call:calls) assertThat(call.get(10,TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(attempts.get(0)+attempts.get(1)).isEqualTo(3);
+        assertThat(jdbc.queryForList("SELECT metadata_value FROM platform_metadata WHERE metadata_key LIKE ? ORDER BY metadata_key",String.class,prefix+"%"))
+                .containsExactlyInAnyOrder("attempt-1","attempt-2");
+    }
+
     @Test void exhaustedRealLockTimeoutReturns503AndRollsBackClaimsAndHolds() throws Exception {
         var fixture=fixture(); long owner=Long.parseLong(accounts.register(UUID.randomUUID()+"@example.com","synthetic-long-password","User").id()); String key=UUID.randomUUID().toString();
         try(var blocking=connection()) {

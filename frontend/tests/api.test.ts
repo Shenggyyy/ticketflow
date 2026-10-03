@@ -29,7 +29,7 @@ test('simultaneous unauthorized reads share one refresh and replay each request 
   const api = new ApiClient('/api/v1', transport);
   await Promise.all([api.get('/me/orders'), api.get('/me/tickets')]); assert.equal(refreshes, 1); assert.deepEqual([...reads.values()], [2, 2]);
 });
-test('unknown write outcome and authentication retries preserve the same replay key', async () => {
+test('unknown write outcome preserves the same replay key', async () => {
   let writes = 0; const observed: string[] = [];
   const transport = (async (_path: string, init: RequestInit) => {
     writes++; observed.push(new Headers(init.headers).get('Idempotency-Key')!);
@@ -41,6 +41,14 @@ test('unknown write outcome and authentication retries preserve the same replay 
   await assert.rejects(api.write('/holds', { sessionId: '9', seatIds: ['2'] }, key), (error: unknown) => error instanceof ApiError && error.code === 'NETWORK_UNCONFIRMED');
   await api.write('/holds', { sessionId: '9', seatIds: ['2'] }, api.key(operation)); assert.deepEqual(observed, [key, key]);
   api.forgetKey(operation); assert.notEqual(api.key(operation), key);
+});
+test('429 displays the retry delay and does not retry a business write automatically', async () => {
+  let calls = 0;
+  const api = new ApiClient('/api/v1', (async () => {
+    calls++; return new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'Request budget exhausted', requestId: 'limited' }), { status: 429, headers: { 'Retry-After': '60' } });
+  }) as typeof fetch);
+  await assert.rejects(api.write('/holds', { sessionId: '1', seatIds: ['1'] }, 'stable-key'), (error: unknown) => error instanceof ApiError && error.requestId === 'limited' && error.message.includes('60 seconds'));
+  assert.equal(calls, 1);
 });
 test('money and IDs avoid Number conversion; countdown remains only a clamped hint', () => {
   assert.equal(money('900719925474099312'), 'CNY 9,007,199,254,740,993.12');

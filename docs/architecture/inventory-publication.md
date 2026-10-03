@@ -1,8 +1,8 @@
 # Atomic inventory publication / 原子库存发布
 
-Hold creation claims its replay key, then locks selected inventory through ascending primary-key point queries and writes the entire hold/snapshot/result in one transaction. It never locks a previous hold after taking a seat lock. Hold cancellation and expiry are coordinated in `order.application` through `ReservationLifecycle`, taking the hold first and then ordered seats; the existing-order position in that protocol is reserved for checkout. Conditional release checks both HELD status and current hold ownership. Only recognized MySQL 1213/1205 errors retry a fresh complete transaction.
+Hold creation claims its replay key, then locks selected inventory through ascending primary-key point queries and writes the entire hold/snapshot/result in one transaction. It never locks a previous hold after taking a seat lock. Existing lifecycle actions are coordinated in `order.application` through `ReservationLifecycle`: hold first, existing order second, then ascending selected-seat point locks, followed by payment/ticket writes. Conditional release checks both HELD status and current hold ownership. Only recognized MySQL 1213/1205 errors retry a fresh complete transaction.
 
-创建 hold 先领取重试 key，再按主键升序逐行锁定库存，同事务写入整组 hold/快照/结果；不会在拿到座位锁后反向锁旧 hold。取消与到期通过 `order.application`、`ReservationLifecycle` 编排，先锁 hold，再锁排序座位；协议中既有订单的位置由 checkout 加入。释放同时检查 HELD 状态和当前 hold 归属，仅识别出的 MySQL 1213/1205 故障会重试一个全新完整事务。
+创建 hold 先领取重试 key，再按主键升序逐行锁定库存，同事务写入整组 hold/快照/结果；不会在拿到座位锁后反向锁旧 hold。既有生命周期操作通过 `order.application`、`ReservationLifecycle` 编排：先 hold，再既有订单，再按主键升序锁座位，之后写支付/票。释放同时检查 HELD 状态和当前 hold 归属，仅识别出的 MySQL 1213/1205 故障会重试一个全新完整事务。
 
 `catalog` owns venue geometry, event/session definitions, pricing and publication. `reservation` owns sellable inventory. `SessionPublisher` supplies a validated immutable definition through `InventoryPublication`; repositories stay in their owning modules. The dependency is `catalog -> reservation`, with no reverse bean or repository dependency.
 

@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. M8 adds the React booking demo and a documented synthetic administrator API fixture. M9–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. M8 adds the React booking demo and a documented synthetic administrator API fixture. M9 adds classified errors, bounded entry budgets, correlated redacted JSON logs, real query-plan comparisons, full HTTP/database and failure/race tests, OpenAPI and architecture documentation. V1 (M0–M9) is implemented; V2/V3 (M10–M24) remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The specification also describes planned extensions.
 
 ## Product direction
 
@@ -28,7 +28,7 @@ The implemented backend uses Java 21, Spring Boot 4.1.1 and MyBatis Starter 4.0.
 
 Spring Security uses the Boot-managed version and its Nimbus JWT resource server. The demo pins React 19.3.0, TypeScript 7.0.2, Vite 8.3.2 and Playwright 1.63.0 with Node 24.19.0 and pnpm 11.25.0. RocketMQ and V3 components remain planned. No JPA data layer is used.
 
-## Core design guarantees to implement and verify
+## Core design guarantees
 
 A session seat must not be sold twice. A requested seat group is held in full or not at all. Orders preserve server-side price snapshots and hold deadlines. Replayed requests must not create duplicate settlement effects. Redis views and realtime UI updates do not override authoritative inventory checks.
 
@@ -93,7 +93,7 @@ GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1
 
 ## Web demo and synthetic administration
 
-Install Node 24.19.0 and pnpm 11.25.0. From `frontend/` run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, then `pnpm dev`. Open `http://127.0.0.1:5173`. The Vite development proxy forwards `/api` to `http://127.0.0.1:8080`; copy `frontend/.env.example` to `frontend/.env` to configure the backend URL or public `VITE_API_BASE_URL`. Frontend environment values are public: never put keys or credentials there. A deployed frontend needs an explicit same-origin `/api` reverse proxy or an HTTPS API URL with an exact CORS origin; Vite's proxy is a development facility.
+Install Node 24.19.0 and pnpm 11.25.0 (`npm install --global pnpm@11.25.0` if needed). From `frontend/` run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, then `pnpm dev`. Open `http://127.0.0.1:5173`. The Vite development proxy forwards `/api` to `http://127.0.0.1:8080`; copy `frontend/.env.example` to `frontend/.env` to configure the backend URL or public `VITE_API_BASE_URL`. Frontend environment values are public: never put keys or credentials there. A deployed frontend needs an explicit same-origin `/api` reverse proxy or an HTTPS API URL with an exact CORS origin; Vite's proxy is a development facility. Compose CORS can be set with `ALLOWED_ORIGINS`; a host Spring process uses `TICKETFLOW_SECURITY_ALLOWED_ORIGINS` directly.
 
 To create synthetic catalog data, enable the local administrator bootstrap and supply your own synthetic email/password in the root `.env`, then start Compose as above. Run `pwsh -File ./infra/demo-synthetic.ps1`; its credential prompt logs into the ADMIN API. It creates a venue, section, eight physical seats, event, session, CNY price tier and publishes atomically, returning only resource IDs. Running it again creates another independent fixture. It never promotes an existing USER. Do not run this fixture script against real data.
 
@@ -108,7 +108,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and three real browser workflows (checkout, competing groups, lost-response replay/mobile), then verifies restart persistence and removes its own resources. It generates a synthetic seat-map screenshot under ignored `target/`; credential screenshots/traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
+Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and four real browser checks (checkout, competing groups, lost-response replay/mobile, encoded authentication CSRF/budgets), then verifies restart persistence and removes its own resources. It generates a synthetic seat-map screenshot under ignored `target/`; credential screenshots/traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
 
 ## Identity API
 
@@ -161,6 +161,30 @@ Each failed attempt is persisted, leaves the valid hold/seat reservation intact,
 `TICKET_CREDENTIAL_KEY` is a required, independent, Base64-encoded 32-byte key. Keep it securely with database backups and retain it across restarts; JWT rotation does not affect ticket credentials. Losing or arbitrarily replacing it makes existing credentials unreadable. Key rotation requires a separately designed migration. Ticket codes use 32 random bytes; the database stores SHA-256 hashes and AES-GCM ciphertext, with a fresh IV and ticket/owner associated data. Codes are never emitted in logs or list responses. ZXing core 3.5.4 provides QR encoding; Java 21's standard Cipher provides encryption.
 
 M6 paid entitlements keep their IDs and unique order-item/seat relationships during the M7 upgrade. Existing display fields are snapshotted at migration time, and their credentials initialize once on the first authorized detail request. New settlement creates the ticket, display snapshot and protected credential within the original transaction; failures roll back settlement. Concurrent repeated issuance returns the existing entitlement rather than creating another.
+
+## API, architecture and V1 verification
+
+[OpenAPI 3.1.1](docs/openapi.json) documents the 37 implemented API operations, schemas, example requests/responses, stable errors, JWT/CSRF cookies and simulator restrictions. It is a static contract, without a runtime Swagger dependency. `OpenApiContractIT` compares it with real Spring MVC methods/paths and resolves local references. To validate the document independently from the repository root:
+
+```sh
+pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=spec
+```
+
+The [core architecture](docs/architecture/v1-core.md), [publication protocol](docs/architecture/inventory-publication.md) and [query-plan review](docs/architecture/query-plans.md) explain actual module/ER/transaction/lock/time rules. Request errors distinguish 400/401/403/404/405/409/415/429/500/503 with safe code/message/request ID. 429 includes `Retry-After`; never retry a business write with a new key after an unknown outcome. ECS JSON request logs contain sanitized correlation ID, route template, method, status and duration, with no raw URI/query/headers/body or credential output.
+
+The single-instance fixed-window limiter defaults to 30 auth requests per minute/socket IP, 120 authenticated writes per minute/account and at most 10,000 keys. Configure `AUTH_REQUESTS_PER_MINUTE`, `WRITE_REQUESTS_PER_MINUTE`, `RATE_LIMIT_MAXIMUM_KEYS` with positive bounded values. It resets on restart, is not distributed/fair admission, permits window-edge bursts and may affect shared-NAT authentication traffic. Limits are a protection policy, not measured capacity.
+
+| Verification | Actual scope |
+|---|---|
+| Maven `test` | Domain/configuration, password/token/credential rules and deterministic concurrent request budgets |
+| Maven `-Pintegration verify` | Fresh real MySQL/Redis; publication, hold/order lifecycle, owner checks, integer snapshots, replay, payment/cancel/expiry races, old cleanup versus new owner, real deadlock/whole-transaction retry, injected rollback failures, M6→M7 ticket upgrade and query plans |
+| `FullWorkflowIT` | ADMIN HTTP setup → USER registration/login → grouped hold → order → failed/successful concurrent simulation → owned tickets; DB owner/money/status/effect assertions; Redis pause/outage plus overlapping groups/payment/cancel and recovery |
+| Frontend `pnpm test` / `pnpm build` | Memory auth/CSRF, single-flight refresh, replay-key preservation, exact money/IDs, 429 delay; TypeScript and production bundle |
+| `verify-compose.ps1 -Demo` | Real admin script and Chromium/installed Edge UI workflows, mobile width, unknown-response replay, dependency restart persistence, health and non-root image |
+
+From a clean authorized clone of `feat/v1-core`, run the Maven integration command, install/build/test the locked frontend, install the Playwright browser, validate OpenAPI, then run `pwsh -File ./infra/verify-compose.ps1 -Demo`. The helper generates synthetic secrets, uses fresh random ports/projects and removes only its resources; no environment file is required for that verification. Full tests fail if Docker/browser/runtime prerequisites are absent. CI runs this public-source sequence on Ubuntu; inspect the actual run, rather than treating configuration alone as a pass.
+
+V1 limits: simulated funds only; no refund, transfer, redemption or credential-key rotation workflow; no fairness queue, waitlist, realtime inventory stream, MQ or distributed rate limiter. The demo lists the first 20 events/orders/tickets; bounded API pagination is available directly. Credential keys must survive restarts/backups. Firefox/Safari, production deployment, attack-resilience and capacity/load results are unverified. Functional race fixtures are not a throughput benchmark.
 
 ## References and attribution
 

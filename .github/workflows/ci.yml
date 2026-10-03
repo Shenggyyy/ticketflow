@@ -48,6 +48,8 @@ jobs:
           pnpm exec playwright install --with-deps chromium
           if ($LASTEXITCODE -ne 0) { throw 'Browser installation failed.' }
           Pop-Location
+          pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=spec
+          if ($LASTEXITCODE -ne 0) { throw 'OpenAPI validation failed.' }
           ./infra/verify-compose.ps1 -Demo
       - name: Upload test reports
         if: always()
@@ -57,5 +59,7 @@ jobs:
           path: |
             target/surefire-reports/*.xml
             target/failsafe-reports/*.xml
+            target/query-plans.json
+            target/demo-seat-map.png
           if-no-files-found: ignore
           retention-days: 7

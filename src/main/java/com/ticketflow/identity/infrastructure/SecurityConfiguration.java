@@ -28,7 +28,8 @@ public class SecurityConfiguration {
 
     @Bean
     @Profile("infrastructure")
-    SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProperties properties, Environment environment) throws Exception {
+    SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProperties properties, Environment environment,
+            com.ticketflow.shared.api.RateLimitProperties rateLimits) throws Exception {
         boolean local = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("local"))
                 && !environment.acceptsProfiles(org.springframework.core.env.Profiles.of("production"));
         if (!properties.secureCookies() && !local) throw new IllegalStateException("Insecure cookies are allowed only in the local profile");
@@ -47,11 +48,22 @@ public class SecurityConfiguration {
         cors.setAllowedOrigins(origins); cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "POST", "DELETE", "PUT", "OPTIONS"));
         cors.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-XSRF-TOKEN", "Idempotency-Key", "X-Request-ID"));
-        cors.setExposedHeaders(List.of("X-Request-ID"));
+        cors.setExposedHeaders(List.of("X-Request-ID", "Retry-After"));
         var source = new UrlBasedCorsConfigurationSource(); source.registerCorsConfiguration("/api/**", cors);
-        return http.cors(c -> c.configurationSource(source))
+        var corsFilter = new org.springframework.web.filter.CorsFilter(source);
+        corsFilter.setCorsProcessor(new DefaultCorsProcessor() {
+            @Override protected void rejectRequest(org.springframework.http.server.ServerHttpResponse response) throws IOException {
+                response.setStatusCode(org.springframework.http.HttpStatus.FORBIDDEN);
+                response.getHeaders().setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+                String id = response.getHeaders().getFirst("X-Request-ID");
+                response.getBody().write(("{\"code\":\"FORBIDDEN_ORIGIN\",\"message\":\"Origin denied\",\"requestId\":\"" + id + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        });
+        return http.cors(c -> c.disable())
+                .addFilterBefore(corsFilter, org.springframework.security.web.csrf.CsrfFilter.class)
+                .addFilterAfter(new com.ticketflow.shared.api.RequestRateLimitFilter(rateLimits), org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter.class)
                 .csrf(c -> c.csrfTokenRepository(csrfRepository).requireCsrfProtectionMatcher(request ->
-                        request.getRequestURI().startsWith("/api/v1/auth/") && !List.of("GET", "HEAD", "OPTIONS", "TRACE").contains(request.getMethod())))
+                        com.ticketflow.shared.api.RequestPaths.application(request).startsWith("/api/v1/auth/") && !List.of("GET", "HEAD", "OPTIONS", "TRACE").contains(request.getMethod())))
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(c -> c.disable())
                 .authorizeHttpRequests(auth -> auth
