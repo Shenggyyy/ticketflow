@@ -6,6 +6,8 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface CatalogMapper {
+    record TicketContextRow(long sessionId,String eventName,String venueName,LocalDateTime startTime,String timezone) { }
+    @Select("SELECT s.id AS session_id,e.name AS event_name,v.name AS venue_name,s.start_time,s.timezone FROM event_sessions s JOIN events e ON e.id=s.event_id JOIN venues v ON v.id=s.venue_id WHERE s.id=#{sessionId}") TicketContextRow ticketContext(long sessionId);
     class EventRow {
         public Long id; public String name; public String description; public String category; public String posterUrl; public String status;
     }

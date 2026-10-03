@@ -23,6 +23,7 @@ public abstract class DatabaseIntegrationTest {
     @Container public static final MySQLContainer MYSQL = InfrastructureContainers.mysql();
     @Container public static final GenericContainer<?> REDIS = InfrastructureContainers.redis();
     public static final String JWT_KEY = randomKey();
+    public static final String TICKET_KEY = randomKey();
 
     private static String randomKey() {
         byte[] bytes = new byte[32];
@@ -41,5 +42,6 @@ public abstract class DatabaseIntegrationTest {
         properties.add("ticketflow.redis.port", () -> REDIS.getMappedPort(6379));
         properties.add("ticketflow.redis.password", () -> InfrastructureContainers.REDIS_PASSWORD);
         properties.add("ticketflow.security.jwt-key", () -> JWT_KEY);
+        properties.add("ticketflow.ticket.credential-key", () -> TICKET_KEY);
     }
 }

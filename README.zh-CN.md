@@ -8,7 +8,7 @@
 
 已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7–M24 的票凭证/查询、UI 和后续能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8–M24 的 UI 和后续能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -60,8 +60,8 @@ bash ./mvnw spring-boot:run
 
 ```powershell
 Copy-Item .env.example .env
-# 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD、JWT_KEY。
-# 本地生成 JWT_KEY：[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+# 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD、JWT_KEY、TICKET_CREDENTIAL_KEY。
+# 本地分别生成两个独立密钥（JWT_KEY、TICKET_CREDENTIAL_KEY）：[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
@@ -77,7 +77,7 @@ POSIX 使用 `cp .env.example .env` 和 `bash ./mvnw` 完成等义步骤。Compo
 | `test` | 相同基础设施配置；集成 fixture 提供随机端口及合成凭据 |
 | `production` | 必须显式提供基础设施配置；仅为配置基线 |
 
-宿主必填值：`DB_HOST`、`DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD`、`JWT_KEY`。端口、连接池、Redis 超时与关闭宽限期见 `.env.example`；非法配置启动失败。配置对象输出会隐藏凭据。连接使用 UTC，Flyway 禁止 clean 和 baseline-on-migrate。已提交并共享的迁移通过新增版本演进。
+宿主必填值：`DB_HOST`、`DB_NAME`、`DB_USERNAME`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD`、`JWT_KEY`、`TICKET_CREDENTIAL_KEY`。端口、连接池、Redis 超时与关闭宽限期见 `.env.example`；非法配置启动失败。配置对象输出会隐藏凭据。连接使用 UTC，Flyway 禁止 clean 和 baseline-on-migrate。已提交并共享的迁移通过新增版本演进。
 
 运行时 Dockerfile 只复制 `target/ticketflow.jar` 和健康探针，使用 UID/GID 10001，健康接口只显示聚合结果。构建 jar 后，可复现 Compose 持久性/镜像检查：
 
@@ -131,8 +131,18 @@ ADMIN 通过 `POST /api/v1/admin/events` 创建活动（`name`、`description`�
 
 在 `local`/`demo`/`test` 中显式设置 `PAYMENT_SIMULATOR_ENABLED=true`，才开放 `POST /api/v1/payments/{orderId}/confirm` 和 `/fail`。示例本地 Compose 显式启用；应用默认关闭。生产 profile 不允许启用，包括与 local 混用时。这些接口要求已认证 owner 和 `Idempotency-Key`；不传 body 或传 `{}`，客户端金额等未知字段被拒绝。没有真实支付提供方、网络调用或资金流动。
 
-每次失败尝试持久化，仍有效的 hold 和座位保持不变，可用新 key 重试到原 deadline。同 key 重放返回原尝试；同 key 改订单/结果返回 409。成功确认在同一事务中写入支付、PAID 订单、CONVERTED hold、SOLD 座位，以及每个订单项唯一的最小票权益。不同 key 并发不能重复结算；已付款后新 key 返回已有成功尝试。最终资格检查在生命周期行锁之后读取新服务端时间，`now >= deadline` 拒绝迟到支付。响应丢失可用原 key 或本人订单查询恢复结果。票凭证展示和查询在 M7 完成。
+每次失败尝试持久化，仍有效的 hold 和座位保持不变，可用新 key 重试到原 deadline。同 key 重放返回原尝试；同 key 改订单/结果返回 409。成功确认在同一事务中写入支付、PAID 订单、CONVERTED hold、SOLD 座位，以及每个订单项唯一的最小票权益。不同 key 并发不能重复结算；已付款后新 key 返回已有成功尝试。最终资格检查在生命周期行锁之后读取新服务端时间，`now >= deadline` 拒绝迟到支付。响应丢失可用原 key 或本人订单查询恢复结果。本人票查询和受保护凭证见下文。
+
+## 票 API 与凭证
+
+`GET /api/v1/me/tickets?page=0&size=20` 展示本人权益和不可变的活动/场次/场馆/座位/价格快照，不包含凭证。`GET /api/v1/tickets/{id}` 返回 owner 的票和不透明 `ticketCode`；`GET /api/v1/tickets/{id}/qr` 以相同 Bearer 鉴权返回 PNG 二维码。他人的票返回 404，停用凭证返回 409，API 响应使用 `Cache-Control: no-store`。二维码只承载凭证；尚未实现核销或防重放服务。
+
+`TICKET_CREDENTIAL_KEY` 必填，是独立的 Base64 编码 32 字节密钥。应与数据库备份安全保管，重启时保持不变；JWT 轮换不影响票凭证。丢失或任意替换该密钥会使既有凭证无法读取，密钥轮换需要另行设计迁移。票码使用 32 随机字节，数据库只保存 SHA-256 哈希和 AES-GCM 密文，使用每次新的 IV 及票/owner 关联数据。票码不进入日志或列表响应。二维码使用 ZXing core 3.5.4，加密使用 Java 21 标准 Cipher。
+
+M7 升级保留 M6 已付款权益的 ID 和订单项/座位唯一关系。既有展示字段在迁移时快照，凭证在首次获授权的详情请求中只初始化一次。新结算在原事务中创建票、展示快照和受保护凭证；失败整体回滚。并发重复出票返回既有权益，不新增另一份。
 
 ## 参考与归属
 
 规格末尾列出主要技术依据，不把通用模式说成新发明。实际复用第三方代码要遵循许可并保留归属。性能结论只来自可复现实测。
+
+二维码编码使用 Apache License 2.0 下的 [ZXing](https://github.com/zxing/zxing)；凭证存储遵循 [Java 21 Cipher 契约](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html)。没有复制第三方完整仓库。

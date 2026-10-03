@@ -40,6 +40,7 @@ class ApplicationInfrastructureIT {
     @DynamicPropertySource
     static void infrastructure(DynamicPropertyRegistry properties) {
         properties.add("ticketflow.security.jwt-key", () -> com.ticketflow.support.DatabaseIntegrationTest.JWT_KEY);
+        properties.add("ticketflow.ticket.credential-key", () -> com.ticketflow.support.DatabaseIntegrationTest.TICKET_KEY);
         properties.add("ticketflow.infrastructure.database.host", MYSQL::getHost);
         properties.add("ticketflow.infrastructure.database.port", () -> MYSQL.getMappedPort(3306));
         properties.add("ticketflow.infrastructure.database.name", MYSQL::getDatabaseName);

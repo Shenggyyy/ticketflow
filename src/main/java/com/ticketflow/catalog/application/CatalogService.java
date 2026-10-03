@@ -12,7 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Profile("infrastructure")
-public class CatalogService {
+public class CatalogService implements TicketCatalog {
     private final CatalogMapper catalog;
     private final VenueCatalog venues;
     public CatalogService(CatalogMapper catalog, VenueCatalog venues) { this.catalog = catalog; this.venues = venues; }
@@ -49,6 +49,10 @@ public class CatalogService {
     }
     public Session session(long id) {
         var row = catalog.session(id); if (row == null) throw ApiException.hidden(); return sessionView(row);
+    }
+    @Override public TicketCatalog.Context ticketContext(long sessionId) {
+        var row=catalog.ticketContext(sessionId); if(row==null) throw ApiException.hidden();
+        return new TicketCatalog.Context(row.sessionId(),row.eventName(),row.venueName(),row.startTime().toInstant(ZoneOffset.UTC),row.timezone());
     }
     public List<Session> sessions(long eventId, boolean admin) {
         event(eventId, admin); return catalog.sessions(eventId, admin).stream().map(this::sessionView).toList();

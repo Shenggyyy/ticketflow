@@ -9,6 +9,7 @@ $taskDatabaseSecret = [Guid]::NewGuid().ToString('N')
 $taskRedisSecret = [Guid]::NewGuid().ToString('N')
 $taskRootSecret = [Guid]::NewGuid().ToString('N')
 $taskJwtSecret = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$taskTicketSecret = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 
 function Invoke-Compose {
     & docker compose @taskComposeArgs @args
@@ -35,6 +36,7 @@ DB_PASSWORD=$taskDatabaseSecret
 MYSQL_ROOT_PASSWORD=$taskRootSecret
 REDIS_PASSWORD=$taskRedisSecret
 JWT_KEY=$taskJwtSecret
+TICKET_CREDENTIAL_KEY=$taskTicketSecret
 DB_PORT=$($taskPorts[0])
 REDIS_PORT=$($taskPorts[1])
 PORT=$($taskPorts[2])

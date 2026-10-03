@@ -47,7 +47,7 @@ public class CheckoutService {
                     reservations.settle(hold,items.stream().map(item->new ReservationLifecycle.SoldItem(item.sessionSeatId,item.id)).toList());
                     if(orders.pay(orderId,OrderService.utc(now))!=1) throw new IllegalStateException("Order payment invariant failed");
                     payments.recordSuccess(orderId,id);
-                    tickets.issue(orderId,userId,items.stream().map(item->new TicketIssuance.Item(item.id,item.sessionSeatId)).toList(),now);
+                    tickets.issue(orderId,userId,items.stream().map(item->new TicketIssuance.Item(item.id,item.sessionSeatId,item.sessionId,item.sectionName,item.rowLabel,item.seatNumber,item.unitAmountMinor,item.currency)).toList(),now);
                 }
                 return id;
             });

@@ -58,7 +58,7 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf", "/api/v1/events", "/api/v1/events/*", "/api/v1/events/*/sessions", "/api/v1/sessions/*/seats").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/me", "/api/v1/me/**", "/api/v1/holds", "/api/v1/holds/*", "/api/v1/orders", "/api/v1/orders/*", "/api/v1/payments/*/*", "/api/v1/tickets/*").authenticated()
+                        .requestMatchers("/api/v1/me", "/api/v1/me/**", "/api/v1/holds", "/api/v1/holds/*", "/api/v1/orders", "/api/v1/orders/*", "/api/v1/payments/*/*", "/api/v1/tickets/*", "/api/v1/tickets/*/qr").authenticated()
                         .anyRequest().denyAll())
                 .exceptionHandling(errors -> errors.authenticationEntryPoint((q, s, e) -> error(q, s, 401, "UNAUTHENTICATED"))
                         .accessDeniedHandler((q, s, e) -> error(q, s, 403, "FORBIDDEN")))

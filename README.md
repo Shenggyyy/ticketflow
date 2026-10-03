@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. Ticket credentials/query, the UI and capabilities in M7–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. The UI and capabilities in M8–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -62,8 +62,8 @@ For the full local infrastructure:
 
 ```powershell
 Copy-Item .env.example .env
-# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD and JWT_KEY in .env.
-# Generate JWT_KEY locally: [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD, JWT_KEY and TICKET_CREDENTIAL_KEY in .env.
+# Generate two independent keys locally (repeat for JWT_KEY and TICKET_CREDENTIAL_KEY): [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
@@ -79,7 +79,7 @@ On POSIX use `cp .env.example .env` and `bash ./mvnw` for the equivalent steps. 
 | `test` | Same infrastructure wiring; integration fixtures provide random ports and synthetic credentials |
 | `production` | Requires explicit infrastructure settings; configuration baseline only |
 
-Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`, `JWT_KEY`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
+Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`, `JWT_KEY`, `TICKET_CREDENTIAL_KEY`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
 
 The runtime Dockerfile copies only `target/ticketflow.jar` and the health probe, runs as UID/GID 10001, and publishes only aggregate health. To reproduce the Compose persistence/image checks after building the jar:
 
@@ -133,8 +133,18 @@ Hold lifecycle orchestration lives in `order.application`, using reservation app
 
 Set `PAYMENT_SIMULATOR_ENABLED=true` explicitly in `local`/`demo`/`test` to expose `POST /api/v1/payments/{orderId}/confirm` and `/fail`. The example local Compose configuration opts in; the application default is disabled. Production cannot enable the simulator, including when combined with a local profile. These routes require the authenticated owner and `Idempotency-Key`; omit the body or send `{}`. Unknown fields such as client amounts are rejected. No real payment provider, network call or funds are involved.
 
-Each failed attempt is persisted, leaves the valid hold/seat reservation intact, and can be retried with a new key until the original deadline. Same-key replay returns that attempt; a changed order/outcome with the key returns 409. Successful confirmation atomically writes the payment, PAID order, CONVERTED hold, SOLD seats and one minimal ticket entitlement per order item. Concurrent distinct keys cannot settle twice; after payment a new key returns the recorded successful attempt. The final eligibility check uses fresh server time after lifecycle locks; `now >= deadline` rejects late settlement. The original key and owned order reads recover a lost response. Credential display and ticket queries follow in M7.
+Each failed attempt is persisted, leaves the valid hold/seat reservation intact, and can be retried with a new key until the original deadline. Same-key replay returns that attempt; a changed order/outcome with the key returns 409. Successful confirmation atomically writes the payment, PAID order, CONVERTED hold, SOLD seats and one minimal ticket entitlement per order item. Concurrent distinct keys cannot settle twice; after payment a new key returns the recorded successful attempt. The final eligibility check uses fresh server time after lifecycle locks; `now >= deadline` rejects late settlement. The original key and owned order reads recover a lost response. Owned ticket queries and protected credentials are documented below.
+
+## Ticket API and credentials
+
+`GET /api/v1/me/tickets?page=0&size=20` lists owned entitlements and immutable event/session/venue/seat/price display snapshots, with no credential. `GET /api/v1/tickets/{id}` returns the owner's ticket and opaque `ticketCode`; `GET /api/v1/tickets/{id}/qr` returns its PNG representation with the same Bearer authorization. Another user's ticket returns 404, inactive credentials return 409, and API responses use `Cache-Control: no-store`. A QR image carries a credential; no redemption or anti-replay service is implemented.
+
+`TICKET_CREDENTIAL_KEY` is a required, independent, Base64-encoded 32-byte key. Keep it securely with database backups and retain it across restarts; JWT rotation does not affect ticket credentials. Losing or arbitrarily replacing it makes existing credentials unreadable. Key rotation requires a separately designed migration. Ticket codes use 32 random bytes; the database stores SHA-256 hashes and AES-GCM ciphertext, with a fresh IV and ticket/owner associated data. Codes are never emitted in logs or list responses. ZXing core 3.5.4 provides QR encoding; Java 21's standard Cipher provides encryption.
+
+M6 paid entitlements keep their IDs and unique order-item/seat relationships during the M7 upgrade. Existing display fields are snapshotted at migration time, and their credentials initialize once on the first authorized detail request. New settlement creates the ticket, display snapshot and protected credential within the original transaction; failures roll back settlement. Concurrent repeated issuance returns the existing entitlement rather than creating another.
 
 ## References and attribution
 
 The specification links the primary technical references. Standard patterns are not claimed as new inventions. Attribute any reused third-party code and honor its license. Performance results must be reproducible and actually measured.
+
+QR encoding uses [ZXing](https://github.com/zxing/zxing) under Apache License 2.0; credential storage follows the [Java 21 Cipher contract](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html). No third-party repository is copied into this project.

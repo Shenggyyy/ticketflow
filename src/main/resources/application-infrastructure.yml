@@ -1,4 +1,6 @@
 ticketflow:
+  ticket:
+    credential-key: ${TICKET_CREDENTIAL_KEY:}
   payment:
     simulator-enabled: ${PAYMENT_SIMULATOR_ENABLED:false}
   reservation:
