@@ -21,6 +21,16 @@ test('administrator builds bilingual draft layout, publishes through real APIs, 
   await expect(page.getByLabel('Choose section', { exact: true })).not.toHaveValue('');
   await page.getByLabel('Seat count').fill('3');
   await page.getByRole('button', { name: 'Generate row', exact: true }).click();
+  await page.getByLabel('X coordinate', { exact: true }).fill('0');
+  await page.getByLabel('Y coordinate', { exact: true }).fill('0');
+  const draft = page.getByRole('button', { name: 'Draft seat A1', exact: true });
+  await draft.scrollIntoViewIfNeeded();
+  const rect = (await draft.boundingBox())!, map = (await page.locator('.layout-editor .map-viewport').boundingBox())!;
+  expect(rect.x).toBeGreaterThanOrEqual(map.x); expect(rect.y).toBeGreaterThanOrEqual(map.y);
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down(); await page.mouse.move(rect.x + rect.width / 2 + 40, rect.y + rect.height / 2 + 80, { steps: 5 }); await page.mouse.up();
+  await expect(page.getByLabel('X coordinate', { exact: true })).toHaveValue('40');
+  await expect(page.getByLabel('Y coordinate', { exact: true })).toHaveValue('80');
   await page.getByRole('button', { name: 'Draft seat A1', exact: true }).press('ArrowRight');
   await expect(page.getByLabel('X coordinate', { exact: true })).toHaveValue('45');
   await page.getByRole('button', { name: '中文', exact: true }).click();

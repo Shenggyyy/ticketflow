@@ -2582,7 +2582,7 @@ textarea { min-height: 100px; resize: vertical; }
 .draft-tools label { width: 150px; }
 .draft-map { position: relative; min-width: 0; margin: 0; background-image: radial-gradient(#dfe0e9 1px,transparent 1px); background-size: 20px 20px; }
 .layout-editor .map-viewport { max-height: 520px; overflow: auto; }
-.draft-seat,.saved-seat { position: absolute; display: grid; place-items: center; width: 36px; height: 32px; transform: translate(-50%,-50%); border-radius: 8px; font-size: 11px; padding: 0; }
+.draft-seat,.saved-seat { position: absolute; display: grid; place-items: center; width: 36px; height: 32px; transform: translate(calc(24px - 50%),calc(24px - 50%)); border-radius: 8px; font-size: 11px; padding: 0; }
 .draft-seat { touch-action: none; color: #5140a4; background: #ede7ff; border: 1px solid #ad9df3; }
 .draft-seat.selected { background: #6751d6; color: white; box-shadow: 0 0 0 3px #ded6ff; }
 .saved-seat { background: #e9e9ef; color: #666; }
