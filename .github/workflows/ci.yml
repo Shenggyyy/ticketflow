@@ -61,5 +61,7 @@ jobs:
             target/failsafe-reports/*.xml
             target/query-plans.json
             target/demo-seat-map.png
+            target/v1-*.png
+            target/redesign-*.png
           if-no-files-found: ignore
           retention-days: 7

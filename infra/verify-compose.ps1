@@ -80,7 +80,17 @@ try {
         }
         if (-not $taskReady) { throw 'Frontend did not start.' }
         Push-Location (Join-Path $taskRoot 'frontend')
-        try { & pnpm test:browser; if ($LASTEXITCODE -ne 0) { throw 'Real browser demo failed.' } } finally { Pop-Location }
+        try {
+            # Keep independent suites inside the real default authentication budget.
+            # Restart only this helper's app between groups; never weaken production limits.
+            & pnpm test:browser booking.spec.ts
+            if ($LASTEXITCODE -ne 0) { throw 'Real consumer browser demo failed.' }
+            Invoke-Compose restart app
+            Invoke-Compose up --detach --wait --wait-timeout 180
+            $taskOtherBrowserSpecs = @(Get-ChildItem -LiteralPath 'browser' -Filter '*.spec.ts' | Where-Object Name -ne 'booking.spec.ts' | ForEach-Object { "browser/$($_.Name)" })
+            & pnpm test:browser @taskOtherBrowserSpecs
+            if ($LASTEXITCODE -ne 0) { throw 'Real administration/catalog browser demo failed.' }
+        } finally { Pop-Location }
     }
 
     Invoke-Compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -e "INSERT INTO platform_metadata (metadata_key, metadata_value) VALUES (\"persistence_probe\", \"preserved\")"'

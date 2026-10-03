@@ -91,11 +91,25 @@ GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/
 
 ## 网页演示与合成管理员操作
 
+V1 是第一个事务闭环版本，不代表整个高并发、分布式及 AI 项目目标已完成。V2/V3 仍是后续独立交付。
+
+使用自己的合成 bootstrap ADMIN 账户登录，进入**管理活动**（`/#admin`）。中英管理网页通过现有 API 创建场馆、分区、座位批次、活动、场次及精确 CNY 价格，再检查并确认原子发布。布局编辑器支持拖动、方向键、表单编辑和删除**未保存草稿**；数据库中已有座位只读。发布仍由后端冻结布局和价格。创建接口并非幂等：结果未确认时阻止写操作，须刷新、核对服务器数据并明确恢复。
+
+**填入有效演示时间**为新合成场次准备开放销售窗口，不延长已有场次。过期示例须通过正常创建流程另建，不能直接改数据库或绕过截止规则。`/#api` 可筛选和展开 OpenAPI 操作、schema 与占位请求示例，不发送写请求。列表按每批 20 条加载服务器分页，搜索作用于已加载活动。管理页面提供三步演示路线。
+
+`HundredUserRaceIT` 使用 100 个不同的预认证账户，在同一起跑屏障后竞争单个可售座位，经过真实 MockMvc 鉴权/过滤链/Controller 与真实 MySQL。受控执行为 **1 成功、99 库存冲突，限流/超时/系统错误均为 0**；数据库仅一条 hold 和一条持座明细，没有售出座位或票。实验无取消/过期、采用受控时间，补充已有成组和结算竞争。它不是 TCP、k6、吞吐或 P95/P99 压测；容量和 V1/V2 对照仍由 V2 M17 交付。
+
 安装 Node 24.19.0 和 pnpm 11.25.0（需要时执行 `npm install --global pnpm@11.25.0`）。在 `frontend/` 执行 `pnpm install --frozen-lockfile`、`pnpm test`、`pnpm build`、`pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 开发代理将 `/api` 转发到 `http://127.0.0.1:8080`；复制 `frontend/.env.example` 为 `frontend/.env` 可配置后端地址或公开的 `VITE_API_BASE_URL`。前端环境变量公开，不能放密钥或凭证。部署前端需要同源 `/api` 反向代理，或 HTTPS API 与精确 CORS origin；Vite 代理只用于开发。Compose 的 CORS 通过 `ALLOWED_ORIGINS` 配置，宿主 Spring 进程直接使用 `TICKETFLOW_SECURITY_ALLOWED_ORIGINS`。
 
 在根 `.env` 启用本地管理员 bootstrap，填写自己的合成邮箱/密码，按前述方式启动 Compose。执行 `pwsh -File ./infra/demo-synthetic.ps1`，通过凭证提示登录 ADMIN API。脚本创建场馆、分区、八个物理座位、活动、场次、CNY 价格档并原子发布，只返回资源 ID。重复运行创建另一套独立示例，不提升已有 USER 权限。不要对真实数据运行该示例。
 
-在 UI 注册合成 USER，选择公开场次和 1–4 座，持座、下单、模拟失败后重试成功，再查看“我的票”。倒计时和座位颜色只是提示，期限与库存由服务端裁决。持座响应丢失时冻结原选择，使用同一幂等 key 重试。access token 与 key 只保存在当前 tab 内存，refresh 使用 HttpOnly Cookie 和 masked CSRF。关闭或刷新 tab 会丢失未确认请求的 key；已知订单可从 My orders 恢复。共享同一 refresh Cookie 的独立 tab 同时刷新会竞争一次性轮换；重放会撤销 family，需要重新登录。
+在 UI 注册合成 USER，选择公开场次和 1–4 座，持座、下单、模拟失败后重试成功，再查看“我的票”。页头提供 中文 / English 切换，默认中文，已有语言选择时优先恢复。切换更新文案、页面语言、按场次时区显示的日期和精确 CNY 金额，不刷新页面、不清空预订状态。仅语言偏好通过 `localStorage` 的 `ticketflow.language` 保存；存储受限时仍可在当前页面切换。业务名称和描述保留原文；已识别的合成 API 演示活动使用人工编写的双语显示文案，不改变 API 值或已存快照。自定义分类保留原文，已知 MUSIC 标签提供译文。API 错误根据错误码显示安全译文和 request ID，不显示后端异常消息。翻译与 React 上下文集中在 `frontend/src/i18n.ts` 和 `i18n-react.tsx`，未增加依赖。
+
+浅色票务界面采用紫色品牌色、系统字体和原创 CSS/SVG 图形，没有增加 UI 依赖或付费服务。公开 HTTPS 海报不可用时回退为原创占位图。活动卡片预览首个已发布场次及其最低票面价，最多同时执行三条公开读取链；预览失败不阻断购票。搜索和类别筛选仅作用于当前有界活动页。公开 API 提供场馆 ID 而非名称，因此活动和场次页显示场馆编号，已出票的本人票快照显示真实场馆名称。
+
+座位图提供舞台方向、可选/已选/已持有/已售图例、缩放与重置、横向滚动和方向键导航。所选与已持座位逐项显示价格，桌面使用右侧摘要，手机固定主要操作。订单与模拟支付展示原截止时间、倒计时和购票步骤。票卡不包含凭证；鉴权后的详情面板支持 Escape 关闭并恢复焦点。布局参考 [Eventbrite](https://www.eventbrite.com/)、[Seats.io](https://demo.seats.io/)、[Anchor Tickets](https://www.behance.net/gallery/150832507/Anchor-Tickets-UXUI-Design-Case-Study)、[TicketsCandy](https://www.behance.net/gallery/206499565/TicketsCandy-Event-ticketing-and-booking-UI-UX-Design) 和 [shadcn/ui](https://ui.shadcn.com/examples/dashboard)，没有复制参考素材或源码。
+
+倒计时和座位颜色只是提示，期限与库存由服务端裁决。持座响应丢失时冻结原选择，使用同一幂等 key 重试。access token 与 key 只保存在当前 tab 内存，refresh 使用 HttpOnly Cookie 和 masked CSRF。关闭或刷新 tab 会丢失未确认请求的 key；已知订单可从“我的订单”恢复。共享同一 refresh Cookie 的独立 tab 同时刷新会竞争一次性轮换；重放会撤销 family，需要重新登录。
 
 构建 jar 并安装前端依赖后，可运行完全隔离的真实浏览器演示：
 
@@ -106,7 +120,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和四个真实浏览器检查（结算、交叠组竞争、响应丢失重试/移动布局、编码认证路径 CSRF/预算），再验证重启持久化并清理自己的资源。合成座位图截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
+Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和十三个浏览器检查（含管理员创建发布到消费者购票、管理员未知结果和受控分页）：人工编写的合成活动文案、搜索/海报回退/座位工具/手机长文本、结算与凭证焦点、交叠组竞争、响应丢失重试/移动布局及取消后再次预订、双语预订/支付/票状态保持、语言恢复/加载/空态/错误/表单反馈、偏好存储受限、完整手机双语购票，以及编码认证路径 CSRF/预算。独立浏览器测试组之间仅重启自己的 app，保留默认认证预算；随后验证重启持久化并清理自己的资源。合成桌面/移动截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
 ## 身份 API
 
@@ -182,7 +196,7 @@ pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=
 
 对获得访问授权的 `feat/v1-core` 干净 clone，执行 Maven 集成验证、安装/测试/构建锁定前端、安装 Playwright 浏览器、校验 OpenAPI，再执行 `pwsh -File ./infra/verify-compose.ps1 -Demo`。helper 自动生成合成秘密，使用独立随机端口/project，仅清理自身资源；此验证无需预先填写环境文件。缺少 Docker/浏览器/runtime 时测试会失败。CI 在 Ubuntu 按这些公开源码步骤执行；应检查真实运行结果，不能把 workflow 配置当作通过证据。
 
-V1 限制：仅模拟资金；没有退款、转让、核销或凭证密钥轮换流程；没有公平排队、候补、实时库存推送、MQ 或分布式限流。演示 UI 显示前 20 条活动/订单/票，可直接使用有界 API 分页。凭证密钥须跨重启/备份保留。Firefox/Safari、生产部署、对抗韧性和容量/压测没有验证结论；功能性竞争测试不是吞吐基准。
+V1 限制：仅模拟资金；没有退款、转让、核销或凭证密钥轮换流程；没有公平排队、候补、实时库存推送、MQ 或分布式限流。演示 UI 按每批 20 条加载服务器分页；没有全库搜索。凭证密钥须跨重启/备份保留。Firefox/Safari、生产部署、对抗韧性和容量/压测没有验证结论；功能性竞争测试不是吞吐基准。
 
 ## 参考与归属
 

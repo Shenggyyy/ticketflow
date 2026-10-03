@@ -4,8 +4,9 @@ export class ApiError extends Error {
   status: number;
   code: string;
   requestId: string;
-  constructor(status: number, code: string, message: string, requestId = '') {
-    super(message); this.status = status; this.code = code; this.requestId = requestId;
+  retryAfter?: number;
+  constructor(status: number, code: string, message: string, requestId = '', retryAfter?: number) {
+    super(message); this.status = status; this.code = code; this.requestId = requestId; this.retryAfter = retryAfter;
   }
 }
 
@@ -31,11 +32,12 @@ export class ApiClient {
   private clearSession() { this.token = null; this.keys.clear(); this.sessionListener(null); }
   private accept(grant: AccessGrant) { this.token = grant.accessToken; this.sessionListener(grant.user); return grant.user; }
   private async error(response: Response): Promise<never> {
-    let body: { code?: string; message?: string; requestId?: string } = {};
-    try { body = await response.json(); } catch { /* A proxy may return a non-JSON error. */ }
+    let body: { code?: unknown; requestId?: unknown } = {};
+    try { const value = await response.json(); if (value && typeof value === 'object') body = value; } catch { /* A proxy may return a non-JSON error. */ }
     const retry = response.headers.get('Retry-After');
-    const delay = response.status === 429 && retry && /^\d{1,5}$/.test(retry) ? ` Retry after ${retry} seconds.` : '';
-    throw new ApiError(response.status, body.code ?? 'HTTP_ERROR', (body.message ?? 'Request could not be completed') + delay, body.requestId ?? response.headers.get('X-Request-ID') ?? '');
+    const delay = response.status === 429 && retry && /^\d{1,5}$/.test(retry) ? Number(retry) : undefined;
+    const id = typeof body.requestId === 'string' ? body.requestId : response.headers.get('X-Request-ID') ?? '';
+    throw new ApiError(response.status, typeof body.code === 'string' ? body.code : 'HTTP_ERROR', 'Request could not be completed', /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '', delay);
   }
   private async send(path: string, options: RequestInit): Promise<Response> {
     try { return await this.transport(this.base + path, { ...options, credentials: 'include', cache: 'no-store' }); }
@@ -70,8 +72,11 @@ export class ApiClient {
   }
   async get<T>(path: string, authenticated = true): Promise<T> { return (await this.response(path, {}, authenticated)).json(); }
   async write<T>(path: string, body?: object, key?: string, method = 'POST'): Promise<T> {
+    return this.writeJson(path, body ? JSON.stringify(body) : undefined, key, method);
+  }
+  async writeJson<T>(path: string, body?: string, key?: string, method = 'POST'): Promise<T> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }; if (key) headers['Idempotency-Key'] = key;
-    const response = await this.response(path, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) }, true);
+    const response = await this.response(path, { method, headers, ...(body ? { body } : {}) }, true);
     return response.status === 204 ? undefined as T : response.json();
   }
   async blob(path: string) { return (await this.response(path, {}, true)).blob(); }

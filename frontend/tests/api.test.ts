@@ -7,6 +7,18 @@ const user = { id: '9007199254740993', email: 'synthetic@example.com', displayNa
 const grant = { accessToken: 'synthetic-access', tokenType: 'Bearer', expiresIn: 600, user };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+test('exact admin JSON integers reach the authenticated transport without Number conversion', async () => {
+  let transmitted = '';
+  const transport = (async (path: string, init: RequestInit) => {
+    if (path.endsWith('/csrf')) return json({ token: 'masked', headerName: 'X-XSRF-TOKEN' });
+    if (path.endsWith('/login')) return json(grant);
+    transmitted = String(init.body); assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-access'); return json({ id: '1' });
+  }) as typeof fetch;
+  const api = new ApiClient('/api/v1', transport); await api.login('synthetic@example.com', 'synthetic-password');
+  const body = '{"amountMinor":2305843009213693951,"currency":"CNY","name":"Standard","sectionIds":["1"]}';
+  await api.writeJson('/admin/sessions/1/price-tiers', body); assert.equal(transmitted, body);
+});
+
 test('authentication fetches masked CSRF and keeps credentials in memory', async () => {
   const calls: { path: string; init: RequestInit }[] = [];
   const transport = (async (path: string, init: RequestInit) => {
@@ -47,8 +59,14 @@ test('429 displays the retry delay and does not retry a business write automatic
   const api = new ApiClient('/api/v1', (async () => {
     calls++; return new Response(JSON.stringify({ code: 'RATE_LIMITED', message: 'Request budget exhausted', requestId: 'limited' }), { status: 429, headers: { 'Retry-After': '60' } });
   }) as typeof fetch);
-  await assert.rejects(api.write('/holds', { sessionId: '1', seatIds: ['1'] }, 'stable-key'), (error: unknown) => error instanceof ApiError && error.requestId === 'limited' && error.message.includes('60 seconds'));
+  await assert.rejects(api.write('/holds', { sessionId: '1', seatIds: ['1'] }, 'stable-key'), (error: unknown) => error instanceof ApiError && error.requestId === 'limited' && error.retryAfter === 60);
   assert.equal(calls, 1);
+});
+test('untrusted backend messages and malformed error bodies never become display text', async () => {
+  for (const body of [{ code: 'UNKNOWN_FAILURE', message: 'private SQL password ticket credential', requestId: 'safe-request' }, null, { code: 42, requestId: '<private-value>' }]) {
+    const api = new ApiClient('/api/v1', (async () => json(body, 500)) as typeof fetch);
+    await assert.rejects(api.get('/events', false), (error: unknown) => error instanceof ApiError && !error.message.includes('private') && (error.requestId === '' || error.requestId === 'safe-request'));
+  }
 });
 test('money and IDs avoid Number conversion; countdown remains only a clamped hint', () => {
   assert.equal(money('900719925474099312'), 'CNY 9,007,199,254,740,993.12');
