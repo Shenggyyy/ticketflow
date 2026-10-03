@@ -93,7 +93,7 @@ GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/
 
 V1 是第一个事务闭环版本，不代表整个高并发、分布式及 AI 项目目标已完成。V2/V3 仍是后续独立交付。
 
-使用自己的合成 bootstrap ADMIN 账户登录，进入**管理活动**（`/#admin`）。中英管理网页通过现有 API 创建场馆、分区、座位批次、活动、场次及精确 CNY 价格，再检查并确认原子发布。布局编辑器支持拖动、方向键、表单编辑和删除**未保存草稿**；数据库中已有座位只读。发布仍由后端冻结布局和价格。创建接口并非幂等：结果未确认时阻止写操作，须刷新、核对服务器数据并明确恢复。
+使用自己的合成 bootstrap ADMIN 账户登录，进入**管理活动**（`/#admin`）。中英管理网页通过现有 API 创建场馆、分区、座位批次、活动、场次及精确 CNY 价格，再检查并确认原子发布。布局编辑器支持拖动、方向键、表单编辑和删除**未保存草稿**；数据库中已有座位只读。发布仍由后端冻结布局和价格。创建接口并非幂等：响应丢失或成功响应格式损坏时阻止写操作，须刷新、核对服务器数据并明确恢复。
 
 **填入有效演示时间**为新合成场次准备开放销售窗口，不延长已有场次。过期示例须通过正常创建流程另建，不能直接改数据库或绕过截止规则。`/#api` 可筛选和展开 OpenAPI 操作、schema 与占位请求示例，不发送写请求。列表按每批 20 条加载服务器分页，搜索作用于已加载活动。管理页面提供三步演示路线。
 
@@ -120,7 +120,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和十三个浏览器检查（含管理员创建发布到消费者购票、管理员未知结果和受控分页）：人工编写的合成活动文案、搜索/海报回退/座位工具/手机长文本、结算与凭证焦点、交叠组竞争、响应丢失重试/移动布局及取消后再次预订、双语预订/支付/票状态保持、语言恢复/加载/空态/错误/表单反馈、偏好存储受限、完整手机双语购票，以及编码认证路径 CSRF/预算。独立浏览器测试组之间仅重启自己的 app，保留默认认证预算；随后验证重启持久化并清理自己的资源。合成桌面/移动截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
+Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和十四个浏览器检查（含管理员创建发布到消费者购票、管理员响应丢失/格式损坏和受控分页）：人工编写的合成活动文案、搜索/海报回退/座位工具/手机长文本、结算与凭证焦点、交叠组竞争、响应丢失重试/移动布局及取消后再次预订、双语预订/支付/票状态保持、语言恢复/加载/空态/错误/表单反馈、偏好存储受限、完整手机双语购票，以及编码认证路径 CSRF/预算。独立浏览器测试组之间仅重启自己的 app，保留默认认证预算；随后验证重启持久化并清理自己的资源。合成桌面/移动截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
 ## 身份 API
 

@@ -77,7 +77,9 @@ export class ApiClient {
   async writeJson<T>(path: string, body?: string, key?: string, method = 'POST'): Promise<T> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }; if (key) headers['Idempotency-Key'] = key;
     const response = await this.response(path, { method, headers, ...(body ? { body } : {}) }, true);
-    return response.status === 204 ? undefined as T : response.json();
+    if (response.status === 204) return undefined as T;
+    try { return await response.json(); }
+    catch { throw new ApiError(0, 'NETWORK_UNCONFIRMED', 'The write response could not be read; the outcome is unconfirmed.'); }
   }
   async blob(path: string) { return (await this.response(path, {}, true)).blob(); }
 }

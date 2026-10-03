@@ -7,6 +7,14 @@ const user = { id: '9007199254740993', email: 'synthetic@example.com', displayNa
 const grant = { accessToken: 'synthetic-access', tokenType: 'Bearer', expiresIn: 600, user };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+test('a malformed successful write response stays unconfirmed and retains the replay key', async () => {
+  let writes = 0;
+  const api = new ApiClient('/api/v1', (async () => { writes++; return new Response('malformed', { status: 201, headers: { 'Content-Type': 'application/json' } }); }) as typeof fetch);
+  const key = api.key('hold:1:2');
+  await assert.rejects(api.write('/holds', { sessionId: '1', seatIds: ['2'] }, key), error => error instanceof ApiError && error.code === 'NETWORK_UNCONFIRMED');
+  assert.equal(api.key('hold:1:2'), key); assert.equal(writes, 1);
+});
+
 test('exact admin JSON integers reach the authenticated transport without Number conversion', async () => {
   let transmitted = '';
   const transport = (async (path: string, init: RequestInit) => {

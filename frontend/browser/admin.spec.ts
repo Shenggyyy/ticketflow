@@ -88,11 +88,14 @@ test('administrator builds bilingual draft layout, publishes through real APIs, 
   await page.goto('/#admin');
   await expect(page.getByRole('heading', { name: 'This page requires an administrator account.' })).toBeVisible();
 });
-test('unconfirmed administrator create is never automatically repeated', async ({ page }) => {
+for (const failure of ['lost', 'malformed'] as const) test(`unconfirmed administrator create (${failure} response) is never automatically repeated`, async ({ page }) => {
   await loginAdmin(page);
   let writes = 0;
   await page.route('**/api/v1/admin/venues', async route => {
-    if (route.request().method() === 'POST') { writes++; await route.fetch(); await route.abort('failed'); } else await route.continue();
+    if (route.request().method() === 'POST') {
+      writes++; await route.fetch();
+      if (failure === 'lost') await route.abort('failed'); else await route.fulfill({ status: 201, contentType: 'application/json', body: 'malformed' });
+    } else await route.continue();
   });
   await page.getByLabel('Venue name', { exact: true }).fill('Synthetic unknown outcome ' + randomUUID());
   await page.getByLabel('Venue address', { exact: true }).fill('Synthetic');
