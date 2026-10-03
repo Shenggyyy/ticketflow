@@ -612,7 +612,7 @@ Each unit defines its goal, implementation scope, concepts and acceptance checks
 
 **Goal / 目标：** 让完整流程可看可讲 / Finish an end-to-end demo
 
-**Implement / 实现：** 我的票、二维码、基础管理员操作入口或文档化 API 演示；使用合成数据 / Ticket screens and synthetic demo fixtures
+**Implement / 实现：** 我的票、二维码、中英消费者与管理员网页、场馆/分区/活动/场次/定价/发布、保存前座位草稿编辑器、分页和可浏览 API 契约；数据库已有座位保持只读，继续提供文档化 API 演示；使用合成数据 / Bilingual consumer and administrator pages, unsaved seat-draft editing, pagination, browsable API contracts and synthetic fixtures. Existing saved seats remain read-only.
 
 **Learn / 理解：** 产品演示与技术证据 / Demonstration versus evidence
 
@@ -665,11 +665,11 @@ Each unit defines its goal, implementation scope, concepts and acceptance checks
 
 **Goal / 目标：** 覆盖跨模块交错而非只抢一座 / Harden lifecycle concurrency
 
-**Implement / 实现：** 付款/取消/expiry、交叠座位、死锁重试、Redis故障组合 / Cross-module race and dependency-failure tests
+**Implement / 实现：** 付款/取消/expiry、交叠座位、死锁重试、Redis故障组合；补 100 个预认证不同用户、同一起跑屏障、单个可售座位的正确性实验，分类成功/库存冲突/限流/超时/系统错误并断言数据库不变量 / Cross-module races and dependency failures, plus a barrier-started 100-actor single-seat correctness experiment with separately classified outcomes and database invariants.
 
 **Learn / 理解：** 并发不变量与可观测失败 / Invariants and observable failures
 
-**Verify / 验证：** 无超卖/半组/旧任务误释放，失败类别可解释 / Verify invariants and classified failures
+**Verify / 验证：** 无超卖/半组/旧任务误释放，失败类别可解释；健康隔离环境、无取消/过期、所有请求有效时，100 用户应为 1 成功/99 库存冲突。MockMvc HTTP 过滤链 + 真实 MySQL 的功能实验不等于真实网络容量压测 / Verify invariants and classified failures; under controlled valid conditions expect 1 success and 99 inventory conflicts. The MockMvc HTTP-filter/real-MySQL experiment is not a network capacity benchmark.
 
 ### U9.6 — API 文档 / OpenAPI documentation
 
@@ -1635,9 +1635,9 @@ Each unit defines its goal, implementation scope, concepts and acceptance checks
 ## 版本完成条件 / Version exit criteria
 
 ### V1
-管理员可通过公开说明的 API/UI 建场馆、布局、活动、价格和场次，原子发布。用户能登录、浏览、成组持座、下单、模拟支付、取票。截止/取消/重试/越权/并发不破坏规格中的不变量。真实 MySQL 测试有执行证据，干净 clone 不依赖任何本地助手文件也能按 README 构建和验证。
+管理员可通过中英网页建场馆、分区、座位草稿、活动、价格和场次并原子发布；API 演示同样有公开说明，已有数据库座位只读。用户能登录、浏览、成组持座、下单、模拟支付、取票。截止/取消/重试/越权/并发不破坏规格中的不变量。真实 MySQL 测试及 100 用户单座竞争有执行证据，干净 clone 不依赖任何本地助手文件也能按 README 构建和验证。V1 验收不代表 V2/V3 目标完成。
 
-A V1 release has a complete demonstrable workflow, tested lifecycle invariants, real database evidence and reproducible public setup instructions. Design claims and unexecuted tests are not completion evidence.
+A V1 release includes bilingual administrator creation/publication and consumer booking pages, an unsaved-seat draft editor with existing database seats read-only, tested lifecycle invariants, executed 100-user single-seat competition and reproducible public setup instructions. V1 acceptance does not complete the V2/V3 project goals. Design claims and unexecuted tests are not completion evidence.
 
 ### V2
 准入/Redis优化/MQ/Outbox/可靠消费/候补/实时视图与既有交易整合；错误/重复/故障恢复有测试。性能报告列出真实环境与口径，优化结果可复现，不能为了数字改变正确性。

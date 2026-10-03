@@ -1,0 +1,6 @@
+spring:
+  main:
+    banner-mode: off
+ticketflow:
+  runtime:
+    instance-name: integration-test

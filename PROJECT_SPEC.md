@@ -2,7 +2,9 @@
 
 **产品定位 / Product:** Fair & Reliable Event Ticketing Platform
 **范围 / Scope:** V1 → V2 → V3；此文件是设计要求，不是已实现能力或压测报告。
-**Status:** Design baseline only. No application has been implemented by this preparation kit.
+**Status:** This specification covers the implemented V1 core and planned V2/V3 extensions. It is not a completion report; acceptance depends on actual source, executed verification and the delivered revision. V1 completion does not mean the full project goal has been achieved.
+
+**状态：** 本规格同时描述已实现的 V1 核心与计划中的 V2/V3。是否通过验收须核对真实源码、已执行验证和交付版本；V1 完成不代表整个项目目标已达成。
 **开发次序 / Sequence:** [ROADMAP.md](ROADMAP.md)。中文与英文段落表达同一规则；冲突时先澄清，不自行选择宽松版本。
 
 ## 1. 产品目标与非目标 / Product goals and non-goals

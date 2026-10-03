@@ -6,9 +6,9 @@
 
 ## Status
 
-This repository currently contains the product design and development plan. It does **not** yet contain a running application. No throughput, latency or production-readiness claim is made.
+Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-Update this README with verified commands and implemented capabilities as development progresses. The detailed specification is the intended behavior, not evidence that a feature exists.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. M8 adds the React booking demo and a documented synthetic administrator API fixture. M9 adds classified errors, bounded entry budgets, correlated redacted JSON logs, real query-plan comparisons, full HTTP/database and failure/race tests, OpenAPI and architecture documentation. V1 (M0–M9) is implemented; V2/V3 (M10–M24) remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The specification also describes planned extensions.
 
 ## Product direction
 
@@ -24,9 +24,11 @@ The plan has three versions:
 
 ## Intended technical direction
 
-Java 21, Spring Boot, Spring MVC/Security, MyBatis, MySQL, Redis, Flyway, Maven Wrapper, JUnit/Jupiter, MockMvc, Testcontainers, Docker Compose and a minimal React/TypeScript frontend. Exact dependency versions must form an approved compatible combination when implemented.
+The implemented backend uses Java 21, Spring Boot 4.1.1 and MyBatis Starter 4.0.0. The pinned Boot BOM manages Flyway 12.4.0 (including `flyway-mysql`), Connector/J 9.7.0, Jupiter 6.0.3, Mockito 5.23.0 and Testcontainers 2.0.5. Maven Wrapper 3.3.4 selects Maven 3.9.11 and checks the distribution SHA-256. Container versions are MySQL 8.4.11, Redis 8.10.2 and Temurin 21.0.10_7 JRE.
 
-## Core design guarantees to implement and verify
+Spring Security uses the Boot-managed version and its Nimbus JWT resource server. The demo pins React 19.3.0, TypeScript 7.0.2, Vite 8.3.2 and Playwright 1.63.0 with Node 24.19.0 and pnpm 11.25.0. RocketMQ and V3 components remain planned. No JPA data layer is used.
+
+## Core design guarantees
 
 A session seat must not be sold twice. A requested seat group is held in full or not at all. Orders preserve server-side price snapshots and hold deadlines. Replayed requests must not create duplicate settlement effects. Redis views and realtime UI updates do not override authoritative inventory checks.
 
@@ -34,8 +36,172 @@ V1 uses local database transactions. V2 adds reliable asynchronous derived proce
 
 ## Running and testing
 
-There are no application commands yet. Build, test, deployment and benchmark instructions will be added alongside their implementation. Do not interpret future diagrams or planned technology lists as a completed system.
+Run commands from the repository root. Requirements: JDK 21; Docker with a reachable Linux daemon and Compose v2 or newer for integration tests/containers. A global Maven install is unnecessary. The first build needs network access to Maven Central; first container runs need registry access.
+
+Windows PowerShell:
+
+```powershell
+.\mvnw.cmd -B -ntp test
+.\mvnw.cmd -B -ntp -Pintegration verify
+.\mvnw.cmd spring-boot:run
+```
+
+Linux/macOS:
+
+```sh
+bash ./mvnw -B -ntp test
+bash ./mvnw -B -ntp -Pintegration verify
+bash ./mvnw spring-boot:run
+```
+
+`test` runs `*Test` without Docker. `-Pintegration verify` also runs `*IT` through Failsafe against fresh MySQL/Redis containers, including Flyway replay, UTC mapping, rollback, connectivity and dependency failures. Missing Docker fails integration verification; it does not silently skip those tests. Testcontainers removes its own test containers. XML results are under `target/surefire-reports/` and `target/failsafe-reports/`.
+
+With no active profile, `bootstrap` starts at `http://127.0.0.1:8080` without MySQL/Redis. Check `GET /actuator/health`. This is a startup slice, not a functioning ticketing service.
+
+For the full local infrastructure:
+
+```powershell
+Copy-Item .env.example .env
+# Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD, JWT_KEY and TICKET_CREDENTIAL_KEY in .env.
+# Generate two independent keys locally (repeat for JWT_KEY and TICKET_CREDENTIAL_KEY): [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+.\mvnw.cmd -B -ntp package
+docker compose --env-file .env -f infra/compose.yml up --build -d --wait
+docker compose --env-file .env -f infra/compose.yml ps
+docker compose --env-file .env -f infra/compose.yml down
+```
+
+On POSIX use `cp .env.example .env` and `bash ./mvnw` for the equivalent steps. Compose uses `.env` for interpolation; Maven/Spring do not automatically import that file into the host process. Host-based `local` runs require the same values exported as environment variables. Default host ports are 3306/6379/8080, all published on loopback; override them in `.env` if occupied. Containers use service names and their internal ports. `down` preserves the named data volumes.
+
+| Profile | Behavior |
+|---|---|
+| `bootstrap` (default) | Starts without infrastructure; health only |
+| `local` | Requires MySQL and authenticated Redis; bounded connection/command waits |
+| `test` | Same infrastructure wiring; integration fixtures provide random ports and synthetic credentials |
+| `production` | Requires explicit infrastructure settings; configuration baseline only |
+
+Required host values: `DB_HOST`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`, `REDIS_HOST`, `REDIS_PASSWORD`, `JWT_KEY`, `TICKET_CREDENTIAL_KEY`. Ports, pool size, Redis timeouts and shutdown grace are documented in `.env.example`; invalid values fail startup. Configuration representations redact credentials. Connections use UTC, and Flyway clean/baseline-on-migrate are disabled. Shared, committed migration versions must be evolved with new migrations.
+
+The runtime Dockerfile copies only `target/ticketflow.jar` and the health probe, runs as UID/GID 10001, and publishes only aggregate health. To reproduce the Compose persistence/image checks after building the jar:
+
+```powershell
+pwsh -File ./infra/verify-compose.ps1
+```
+
+This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
+
+GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1-core`), `codex/**`, pull requests and manual runs. Its Linux job executes the integration suite and Compose/image checks. A workflow file is not evidence of a successful remote CI run; inspect the actual Actions result after pushing.
+
+## Web demo and synthetic administration
+
+V1 is the first transactional release, not completion of the whole concurrency/distributed/AI project. V2/V3 remain future deliveries.
+
+Sign in with your synthetic bootstrap ADMIN account and open **Manage events** (`/#admin`). The bilingual UI creates venues, sections, seat batches, events, sessions and exact CNY prices through existing APIs, then reviews and confirms atomic publication. The layout editor supports dragging, arrow keys, field editing and deletion of **unsaved drafts only**; saved database seats are read-only. Publication freezes layouts/prices in the backend. Creation APIs are not idempotent: lost or malformed successful responses block writes until the operator refreshes, inspects data and explicitly resumes.
+
+**Fill valid demo times** prepares a fresh open window for a new synthetic session; it never extends an existing session. Replace expired fixtures through normal creation, without database edits or deadline bypasses. `/#api` provides searchable, expandable OpenAPI operations, schemas and placeholder request examples, and sends no write requests. Lists load server pages in batches of 20; search filters loaded events. Administration includes a three-step walkthrough.
+
+`HundredUserRaceIT` sends 100 distinct pre-authenticated actors behind one start barrier to one available seat through the actual MockMvc authentication/filter/controller path and real MySQL. The controlled run produced **1 success, 99 inventory conflicts, zero rate-limit/timeout/system-error outcomes**, one hold/item, and no sold seat or ticket. Time is controlled with no cancellation/expiry. This complements group/settlement races; it is not a TCP, k6, throughput or P95/P99 benchmark. V2 M17 owns measured capacity and V1/V2 comparison.
+
+Install Node 24.19.0 and pnpm 11.25.0 (`npm install --global pnpm@11.25.0` if needed). From `frontend/` run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, then `pnpm dev`. Open `http://127.0.0.1:5173`. The Vite development proxy forwards `/api` to `http://127.0.0.1:8080`; copy `frontend/.env.example` to `frontend/.env` to configure the backend URL or public `VITE_API_BASE_URL`. Frontend environment values are public: never put keys or credentials there. A deployed frontend needs an explicit same-origin `/api` reverse proxy or an HTTPS API URL with an exact CORS origin; Vite's proxy is a development facility. Compose CORS can be set with `ALLOWED_ORIGINS`; a host Spring process uses `TICKETFLOW_SECURITY_ALLOWED_ORIGINS` directly.
+
+To create synthetic catalog data, enable the local administrator bootstrap and supply your own synthetic email/password in the root `.env`, then start Compose as above. Run `pwsh -File ./infra/demo-synthetic.ps1`; its credential prompt logs into the ADMIN API. It creates a venue, section, eight physical seats, event, session, CNY price tier and publishes atomically, returning only resource IDs. Running it again creates another independent fixture. It never promotes an existing USER. Do not run this fixture script against real data.
+
+Register a synthetic USER in the UI, choose a published session, select 1–4 seats, hold, create an order, simulate failure and retry success, then open My tickets. The header's 中文 / English switch defaults to Chinese, or a saved choice. It updates text, document language, session-zone dates and exact CNY amounts without reloading or clearing booking state. Only the language preference is persisted in `localStorage` under `ticketflow.language`; blocked storage still allows switching for the current page. Business names/descriptions retain their original text, except explicitly authored bilingual display copy for the recognized synthetic API demo fixture. This display copy does not change API values or stored snapshots. Free-form categories stay verbatim; the known MUSIC label is localized. API errors use translated safe code mappings and request IDs, without displaying backend exception messages. Translations and their React context live in `frontend/src/i18n.ts` and `i18n-react.tsx`, with no additional dependency.
+
+The light ticketing interface uses a purple brand color, system fonts and original CSS/SVG artwork, with no added UI dependency or paid service. Public HTTPS posters fall back to the original artwork if unavailable. Event cards preview the first published session and its lowest face value; three concurrent public read chains are allowed. Preview failures do not block booking. Search/category filters apply to loaded event pages. The public API exposes venue IDs rather than venue names: event/session views display the venue reference; owned ticket snapshots display the actual venue name.
+
+The seat map includes stage direction, separate available/selected/held/sold legends, zoom/reset, horizontal scrolling and keyboard arrow navigation. Selected and held seats have individual prices, with a desktop sidebar and a fixed mobile primary action. Order/payment views show the original deadline, countdown and booking steps. Ticket cards expose no credentials; the authenticated detail panel closes with Escape and restores focus. Layout inspiration comes from [Eventbrite](https://www.eventbrite.com/), [Seats.io](https://demo.seats.io/), [Anchor Tickets](https://www.behance.net/gallery/150832507/Anchor-Tickets-UXUI-Design-Case-Study), [TicketsCandy](https://www.behance.net/gallery/206499565/TicketsCandy-Event-ticketing-and-booking-UI-UX-Design) and [shadcn/ui](https://ui.shadcn.com/examples/dashboard). No reference artwork or source code is copied.
+
+Countdown and seat colors are hints; the server owns deadlines and availability. A lost hold response freezes the original selection and offers a retry with the same idempotency key. Access tokens and replay keys stay in tab memory; refresh uses HttpOnly cookies and masked CSRF. Closing/reloading a tab loses outstanding replay keys; query My orders to recover known orders. Simultaneous independent tabs sharing one refresh cookie can race its one-use rotation; replay revokes the family and requires sign-in.
+
+For a fully isolated real browser demo after building the jar and installing frontend dependencies:
+
+```powershell
+Push-Location frontend
+pnpm exec playwright install chromium
+Pop-Location
+pwsh -File ./infra/verify-compose.ps1 -Demo
+```
+
+Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and fourteen browser checks, including real administrator creation/publication-to-purchase, lost/malformed administrator responses and controlled pagination: authored synthetic event copy, search/poster fallback/map controls/long text at mobile widths, checkout and credential focus, competing groups, lost-response replay/mobile and a new purchase after cancellation, bilingual booking/payment/ticket state preservation, saved preferences/loading/empty/error/form states, blocked preference storage, full mobile bilingual purchase, and encoded authentication CSRF/budgets. The helper restarts only its own app between independent browser groups to preserve the default authentication budget, then verifies restart persistence and removes its own resources. Synthetic desktop/mobile screenshots go under ignored `target/`; credential screenshots/traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
+
+## Identity API
+
+Email identity uses trimmed, lowercase ASCII addresses without provider-specific dot/plus rewriting. Passwords have 12–128 characters and use salted PBKDF2 through Spring Security's versioned encoder. All identifiers in API responses are strings.
+
+Fetch `GET /api/v1/auth/csrf` with browser credentials before every authentication flow. Preserve its HttpOnly `XSRF-TOKEN` cookie and send the returned masked `token` in `X-XSRF-TOKEN` on register, login, refresh and logout. Registration accepts only `email`, `password`, `displayName`; login accepts only `email`, `password`. Unknown properties (including `role`) are rejected.
+
+Login and refresh return a 10-minute Bearer access token and set a 7-day HttpOnly, SameSite=Strict refresh cookie scoped to `/api/v1/auth`. Cookies are Secure except in `local`. Keep access tokens in memory and send `Authorization: Bearer ...` to `GET /api/v1/me` and protected APIs. Refresh rotates once; replay, expiration and logout revoke the family. Logout revokes refresh access; previously issued access tokens retain their short lifetime unless the account is disabled. Disabled accounts are rejected on authenticated requests.
+
+`JWT_KEY` is required: locally generate at least 32 cryptographically random bytes, Base64 encode them, and supply the value outside source control. CORS permits explicit local loopback origins on port 5173; other profiles default to no cross-origin access. Administrator bootstrap is opt-in in `local` through `ADMIN_BOOTSTRAP_ENABLED`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`; it never promotes an existing USER or replaces an existing administrator's password.
+
+## Venue administration
+
+Use an ADMIN Bearer token for `POST/GET /api/v1/admin/venues`, `GET /venues/{id}`, `POST/GET /venues/{id}/sections`, `POST /sections/{id}/seats` and `GET /venues/{id}/layout` (all relative to `/api/v1/admin`). Venue creation accepts `name`, `address`, `timezone` (IANA); section creation accepts `name`, `displayOrder`. Seat creation accepts `{seats:[...]}` with `rowLabel`, `seatNumber`, `positionInRow`, `blockKey`, `xCoordinate`, `yCoordinate`, `enabled`. A seat batch belongs only to the path's section and is atomic.
+
+V1 bounds: 100 sections and 5,000 physical seats per venue, 1–100 seats per write, coordinates 0–10,000 with at most 3 decimals, venue list pages 1–100 items. Seat numbers and row positions are unique within a section/row. `blockKey` identifies contiguous blocks separated by aisles; physical seats carry no sale/hold status. Layout returns sections ordered by display order/ID and seats by row/position/ID using two queries regardless of seat count. Empty venues and sections are supported.
+
+## Catalog and publication
+
+ADMIN creates `POST /api/v1/admin/events` (`name`, `description`, `category`, optional HTTPS `posterUrl`), then `POST /admin/events/{id}/sessions` (`venueId`, `startTime`, `salesStartTime`, `salesEndTime`, IANA `timezone`). Dates require UTC/offset timestamps and satisfy `salesStartTime < salesEndTime <= startTime`; creation stays DRAFT. Admin list/detail routes expose drafts; public `GET /api/v1/events`, `/events/{id}`, `/events/{id}/sessions` expose published content only. Event/venue lists use zero-based `page`, bounded `size`; an event has at most 100 sessions.
+
+`POST /api/v1/admin/sessions/{id}/price-tiers` accepts `name`, `amountMinor`, `currency: "CNY"`, and distinct `sectionIds` from that venue. Each section has one price per session. Unit price is 0–2,305,843,009,213,693,951 minor units, bounded for four-seat totals; monetary responses use decimal strings to preserve browser precision. `GET` on the same route lists pricing. `POST /sessions/{id}/publish` under `/api/v1/admin` validates all enabled seats and prices, generates complete inventory and freezes layout/pricing atomically. Replay returns the published session; publishing after the sales deadline fails. Publication before sales open is allowed.
+
+`GET /api/v1/sessions/{id}/seats` returns ordered availability, geometry, price and version without holder identity. Sessions have separate inventory even when sharing physical seats. Infrastructure profiles use database UTC time through a replaceable `Clock`; timestamps retain microsecond precision and session responses include the local offset display. See [the inventory publication decision](docs/architecture/inventory-publication.md) for module ownership, snapshots and transaction boundaries. Published-layout editing and paid-event refunds are outside this flow.
+
+## Reservation API
+
+An authenticated Bearer caller can `POST /api/v1/holds` with `{sessionId,seatIds}` (1–4 distinct session-inventory IDs) and an `Idempotency-Key` of 8–128 ASCII letters/digits or `. _ : -`. The server checks the current sale window after locking each seat by ascending primary key. Every seat is held and snapshotted in one transaction, or none are. Prices and user identity cannot be supplied by the client. Reusing the same key and seat set returns the original hold/deadline, including after cancellation/expiry; changing the request with that key returns 409. Failed transactions do not retain a completed result.
+
+`GET /api/v1/holds/{id}` returns the owner's hold, immutable item prices, original deadline and server time. `DELETE` cancels only unpaid holds, is replay safe, and hides another user's hold with 404. Holds default to 10 minutes (`HOLD_MINUTES`, 1–30); no order creation or client timer extends this deadline. An existing valid hold can outlast the sale-creation window. The scheduler scans at most 100 candidates every 15 seconds (`HOLD_CLEANUP_DELAY_MS`, 10,000–30,000), rechecks each under hold/ordered-seat locks, and only releases rows still HELD by that hold. Tests invoke workers explicitly with scheduling disabled. Expired rows may remain visibly HELD until cleanup; they are never eligible for late settlement.
+
+Hold lifecycle orchestration lives in `order.application`, using reservation application ports. Every existing-hold lifecycle transaction locks the hold, its existing order if present, and ordered seat rows. Write transactions use READ COMMITTED, explicit point locks and a 3-second InnoDB lock wait. Only MySQL deadlock (1213) and lock-timeout (1205) failures retry the complete transaction, at most three attempts. Exhausted contention returns 503 separately from a 409 seat conflict. Eight-client functional races and real connection lock/deadlock tests establish bounded invariants, not capacity or throughput claims.
+
+## Order API
+
+`POST /api/v1/orders` accepts only `{holdId}` from an authenticated owner. It checks ACTIVE status, the original deadline and current ownership of every locked seat, copies hold prices and seat display snapshots, and uses checked integer addition. The hold remains ACTIVE while the order is PENDING_PAYMENT. A unique hold-to-order relationship and the hold lock arbitrate concurrent creation; repeated requests return the original order even after cancellation/expiration, without extending its deadline. No separate request key is needed: the owned hold is the operation's stable identity.
+
+`GET /api/v1/orders/{id}` and `GET /api/v1/me/orders?page=0&size=20` expose only owned orders; page size is 1–100. IDs and minor-unit amounts are decimal strings. `DELETE /api/v1/holds/{id}` cancels both the unpaid order and hold in one transaction. The existing expiry worker likewise expires both and safely releases seats. Deadline eligibility is enforced on writes even before scheduled cleanup catches up.
+
+## Simulated payment API
+
+Set `PAYMENT_SIMULATOR_ENABLED=true` explicitly in `local`/`demo`/`test` to expose `POST /api/v1/payments/{orderId}/confirm` and `/fail`. The example local Compose configuration opts in; the application default is disabled. Production cannot enable the simulator, including when combined with a local profile. These routes require the authenticated owner and `Idempotency-Key`; omit the body or send `{}`. Unknown fields such as client amounts are rejected. No real payment provider, network call or funds are involved.
+
+Each failed attempt is persisted, leaves the valid hold/seat reservation intact, and can be retried with a new key until the original deadline. Same-key replay returns that attempt; a changed order/outcome with the key returns 409. Successful confirmation atomically writes the payment, PAID order, CONVERTED hold, SOLD seats and one minimal ticket entitlement per order item. Concurrent distinct keys cannot settle twice; after payment a new key returns the recorded successful attempt. The final eligibility check uses fresh server time after lifecycle locks; `now >= deadline` rejects late settlement. The original key and owned order reads recover a lost response. Owned ticket queries and protected credentials are documented below.
+
+## Ticket API and credentials
+
+`GET /api/v1/me/tickets?page=0&size=20` lists owned entitlements and immutable event/session/venue/seat/price display snapshots, with no credential. `GET /api/v1/tickets/{id}` returns the owner's ticket and opaque `ticketCode`; `GET /api/v1/tickets/{id}/qr` returns its PNG representation with the same Bearer authorization. Another user's ticket returns 404, inactive credentials return 409, and API responses use `Cache-Control: no-store`. A QR image carries a credential; no redemption or anti-replay service is implemented.
+
+`TICKET_CREDENTIAL_KEY` is a required, independent, Base64-encoded 32-byte key. Keep it securely with database backups and retain it across restarts; JWT rotation does not affect ticket credentials. Losing or arbitrarily replacing it makes existing credentials unreadable. Key rotation requires a separately designed migration. Ticket codes use 32 random bytes; the database stores SHA-256 hashes and AES-GCM ciphertext, with a fresh IV and ticket/owner associated data. Codes are never emitted in logs or list responses. ZXing core 3.5.4 provides QR encoding; Java 21's standard Cipher provides encryption.
+
+M6 paid entitlements keep their IDs and unique order-item/seat relationships during the M7 upgrade. Existing display fields are snapshotted at migration time, and their credentials initialize once on the first authorized detail request. New settlement creates the ticket, display snapshot and protected credential within the original transaction; failures roll back settlement. Concurrent repeated issuance returns the existing entitlement rather than creating another.
+
+## API, architecture and V1 verification
+
+[OpenAPI 3.1.1](docs/openapi.json) documents the 37 implemented API operations, schemas, example requests/responses, stable errors, JWT/CSRF cookies and simulator restrictions. It is a static contract, without a runtime Swagger dependency. `OpenApiContractIT` compares it with real Spring MVC methods/paths and resolves local references. To validate the document independently from the repository root:
+
+```sh
+pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=spec
+```
+
+The [core architecture](docs/architecture/v1-core.md), [publication protocol](docs/architecture/inventory-publication.md) and [query-plan review](docs/architecture/query-plans.md) explain actual module/ER/transaction/lock/time rules. Request errors distinguish 400/401/403/404/405/409/415/429/500/503 with safe code/message/request ID. 429 includes `Retry-After`; never retry a business write with a new key after an unknown outcome. ECS JSON request logs contain sanitized correlation ID, route template, method, status and duration, with no raw URI/query/headers/body or credential output.
+
+The single-instance fixed-window limiter defaults to 30 auth requests per minute/socket IP, 120 authenticated writes per minute/account and at most 10,000 keys. Configure `AUTH_REQUESTS_PER_MINUTE`, `WRITE_REQUESTS_PER_MINUTE`, `RATE_LIMIT_MAXIMUM_KEYS` with positive bounded values. It resets on restart, is not distributed/fair admission, permits window-edge bursts and may affect shared-NAT authentication traffic. Limits are a protection policy, not measured capacity.
+
+| Verification | Actual scope |
+|---|---|
+| Maven `test` | Domain/configuration, password/token/credential rules and deterministic concurrent request budgets |
+| Maven `-Pintegration verify` | Fresh real MySQL/Redis; publication, hold/order lifecycle, owner checks, integer snapshots, replay, payment/cancel/expiry races, old cleanup versus new owner, real deadlock/whole-transaction retry, injected rollback failures, M6→M7 ticket upgrade and query plans |
+| `FullWorkflowIT` | ADMIN HTTP setup → USER registration/login → grouped hold → order → failed/successful concurrent simulation → owned tickets; DB owner/money/status/effect assertions; Redis pause/outage plus overlapping groups/payment/cancel and recovery |
+| Frontend `pnpm test` / `pnpm build` | Memory auth/CSRF, single-flight refresh, replay-key preservation, exact money/IDs, 429 delay; TypeScript and production bundle |
+| `verify-compose.ps1 -Demo` | Real admin script and Chromium/installed Edge UI workflows, mobile width, unknown-response replay, dependency restart persistence, health and non-root image |
+
+From a clean authorized clone of `feat/v1-core`, run the Maven integration command, install/build/test the locked frontend, install the Playwright browser, validate OpenAPI, then run `pwsh -File ./infra/verify-compose.ps1 -Demo`. The helper generates synthetic secrets, uses fresh random ports/projects and removes only its resources; no environment file is required for that verification. Full tests fail if Docker/browser/runtime prerequisites are absent. CI runs this public-source sequence on Ubuntu; inspect the actual run, rather than treating configuration alone as a pass.
+
+V1 limits: simulated funds only; no refund, transfer, redemption or credential-key rotation workflow; no fairness queue, waitlist, realtime inventory stream, MQ or distributed rate limiter. The demo loads events/orders/tickets in server pages of 20; it does not provide global server-side search. Credential keys must survive restarts/backups. Firefox/Safari, production deployment, attack-resilience and capacity/load results are unverified. Functional race fixtures are not a throughput benchmark.
 
 ## References and attribution
 
 The specification links the primary technical references. Standard patterns are not claimed as new inventions. Attribute any reused third-party code and honor its license. Performance results must be reproducible and actually measured.
+
+QR encoding uses [ZXing](https://github.com/zxing/zxing) under Apache License 2.0; credential storage follows the [Java 21 Cipher contract](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html). No third-party repository is copied into this project.
