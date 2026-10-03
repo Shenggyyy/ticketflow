@@ -1,5 +1,6 @@
 # Requires PowerShell 7, Docker Compose and a previously built target/ticketflow.jar.
 # All containers and volumes belong to a fresh, synthetic verification project.
+param([switch]$Demo)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskProject = 'ticketflow-m0-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -22,7 +23,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $taskRoot 'target/ticketflow.jar')))
 $taskExistingVolumes = & docker volume ls --quiet --filter "label=com.docker.compose.project=$taskProject"
 if ($LASTEXITCODE -ne 0 -or $taskExistingVolumes) { throw 'Fresh verification project check failed.' }
 
-$taskListeners = 1..3 | ForEach-Object {
+$taskListeners = 1..4 | ForEach-Object {
     $taskListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $taskListener.Start()
     $taskListener
@@ -40,6 +41,10 @@ TICKET_CREDENTIAL_KEY=$taskTicketSecret
 DB_PORT=$($taskPorts[0])
 REDIS_PORT=$($taskPorts[1])
 PORT=$($taskPorts[2])
+ADMIN_BOOTSTRAP_ENABLED=$($Demo.IsPresent.ToString().ToLowerInvariant())
+ADMIN_BOOTSTRAP_EMAIL=admin@synthetic.invalid
+ADMIN_BOOTSTRAP_PASSWORD=$taskRootSecret
+ALLOWED_ORIGINS=http://127.0.0.1:$($taskPorts[3])
 "@, [System.Text.UTF8Encoding]::new($false))
 
 try {
@@ -47,6 +52,36 @@ try {
     Invoke-Compose up --build --detach --wait --wait-timeout 180
     $taskHealth = Invoke-RestMethod "http://127.0.0.1:$($taskPorts[2])/actuator/health"
     if ($taskHealth.status -ne 'UP' -or $taskHealth.components) { throw 'Unexpected health response.' }
+
+    if ($Demo) {
+        $taskDemoCredential = [System.Management.Automation.PSCredential]::new('admin@synthetic.invalid', (ConvertTo-SecureString $taskRootSecret -AsPlainText -Force))
+        & (Join-Path $PSScriptRoot 'demo-synthetic.ps1') -BaseUrl "http://127.0.0.1:$($taskPorts[2])" -Credential $taskDemoCredential
+        $taskPreviousEnvironment = @{}
+        foreach ($taskName in @('TICKETFLOW_BACKEND_URL','TICKETFLOW_DEMO_URL','TICKETFLOW_DEMO_ADMIN_EMAIL','TICKETFLOW_DEMO_ADMIN_PASSWORD')) {
+            $taskPreviousEnvironment[$taskName] = [Environment]::GetEnvironmentVariable($taskName, 'Process')
+        }
+        $env:TICKETFLOW_BACKEND_URL = "http://127.0.0.1:$($taskPorts[2])"
+        $env:TICKETFLOW_DEMO_URL = "http://127.0.0.1:$($taskPorts[3])"
+        $env:TICKETFLOW_DEMO_ADMIN_EMAIL = 'admin@synthetic.invalid'
+        $env:TICKETFLOW_DEMO_ADMIN_PASSWORD = $taskRootSecret
+        $taskStartArguments = @{
+            FilePath = (Get-Command node).Source
+            ArgumentList = @('node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', "$($taskPorts[3])", '--strictPort')
+            WorkingDirectory = (Join-Path $taskRoot 'frontend')
+            PassThru = $true
+            RedirectStandardOutput = (Join-Path $taskRoot "target/$taskProject-vite.log")
+            RedirectStandardError = (Join-Path $taskRoot "target/$taskProject-vite-error.log")
+        }
+        if ($IsWindows) { $taskStartArguments.WindowStyle = 'Hidden' }
+        $taskVite = Start-Process @taskStartArguments
+        $taskReady = $false
+        for ($taskTry = 0; $taskTry -lt 30; $taskTry++) {
+            try { $null = Invoke-WebRequest $env:TICKETFLOW_DEMO_URL; $taskReady = $true; break } catch { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $taskReady) { throw 'Frontend did not start.' }
+        Push-Location (Join-Path $taskRoot 'frontend')
+        try { & pnpm test:browser; if ($LASTEXITCODE -ne 0) { throw 'Real browser demo failed.' } } finally { Pop-Location }
+    }
 
     Invoke-Compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE" -e "INSERT INTO platform_metadata (metadata_key, metadata_value) VALUES (\"persistence_probe\", \"preserved\")"'
     Invoke-Compose exec -T redis sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli SET persistence_probe preserved'
@@ -67,6 +102,10 @@ try {
 
     Write-Output 'PASSED: Compose health, MySQL/Redis restart persistence, recovery, non-root image and runtime file checks.'
 } finally {
+    if ($taskVite -and -not $taskVite.HasExited) { Stop-Process -Id $taskVite.Id }
+    if ($taskPreviousEnvironment) {
+        foreach ($taskName in $taskPreviousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($taskName, $taskPreviousEnvironment[$taskName], 'Process') }
+    }
     # Never address any other Compose project or an existing user volume.
     & docker compose @taskComposeArgs down --volumes --remove-orphans
     if ($LASTEXITCODE -ne 0) { Write-Warning "Cleanup failed for verification project $taskProject" }

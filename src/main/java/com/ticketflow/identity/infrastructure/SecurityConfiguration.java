@@ -29,7 +29,8 @@ public class SecurityConfiguration {
     @Bean
     @Profile("infrastructure")
     SecurityFilterChain apiSecurity(HttpSecurity http, SecurityProperties properties, Environment environment) throws Exception {
-        boolean local = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("local"));
+        boolean local = environment.acceptsProfiles(org.springframework.core.env.Profiles.of("local"))
+                && !environment.acceptsProfiles(org.springframework.core.env.Profiles.of("production"));
         if (!properties.secureCookies() && !local) throw new IllegalStateException("Insecure cookies are allowed only in the local profile");
         if (properties.adminBootstrapEnabled() && !local) throw new IllegalStateException("Administrator bootstrap is local only");
         var csrfRepository = new CookieCsrfTokenRepository();

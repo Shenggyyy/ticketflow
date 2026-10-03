@@ -31,6 +31,24 @@ jobs:
       - name: Verify Compose and application image
         shell: pwsh
         run: ./infra/verify-compose.ps1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.19.0"
+      - name: Verify frontend and real browser demo
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          Push-Location frontend
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend installation failed.' }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend tests failed.' }
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+          pnpm exec playwright install --with-deps chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Browser installation failed.' }
+          Pop-Location
+          ./infra/verify-compose.ps1 -Demo
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

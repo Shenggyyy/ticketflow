@@ -30,6 +30,9 @@ TicketFlow_*.zip
 **/*.p12
 **/*.jks
 **/node_modules
+**/dist
+**/playwright-report
+**/test-results
 **/logs
 **/*.log
 infra/data

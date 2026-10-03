@@ -1,0 +1,11 @@
+export type Account = { id: string; email: string; displayName: string; role: 'USER' | 'ADMIN' };
+export type AccessGrant = { accessToken: string; tokenType: 'Bearer'; expiresIn: number; user: Account };
+export type Event = { id: string; name: string; description: string; category: string; posterUrl: string | null; status: string };
+export type Session = { id: string; eventId: string; venueId: string; startTime: string; salesStartTime: string; salesEndTime: string; timezone: string; localStartTime: string; status: string };
+export type Seat = { id: string; sectionName: string; rowLabel: string; seatNumber: string; xCoordinate: number; yCoordinate: number; amountMinor: string; currency: string; status: 'AVAILABLE' | 'HELD' | 'SOLD' };
+export type Hold = { id: string; sessionId: string; status: string; expiresAt: string; serverTime: string; items: { sessionSeatId: string; unitAmountMinor: string; currency: string }[] };
+export type OrderItem = { id: string; sessionSeatId: string; unitAmountMinor: string; currency: string; sectionName: string; rowLabel: string; seatNumber: string };
+export type Order = { id: string; holdId: string; sessionId: string; status: string; totalAmountMinor: string; currency: string; expiresAt: string; paidAt: string | null; serverTime: string; items: OrderItem[] };
+export type Attempt = { id: string; orderId: string; status: string; amountMinor: string; currency: string; provider: string };
+export type Ticket = { id: string; orderId: string; orderItemId: string; sessionSeatId: string; sessionId: string; status: string; eventName: string; venueName: string; startTime: string; timezone: string; localStartTime: string; sectionName: string; rowLabel: string; seatNumber: string; unitAmountMinor: string; currency: string };
+export type TicketDetail = { ticket: Ticket; ticketCode: string };

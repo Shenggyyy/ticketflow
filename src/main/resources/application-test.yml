@@ -2,7 +2,5 @@ spring:
   main:
     banner-mode: off
 ticketflow:
-  reservation:
-    cleanup-enabled: false
   runtime:
     instance-name: integration-test

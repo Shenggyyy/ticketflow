@@ -8,7 +8,7 @@
 
 Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. The UI and capabilities in M8–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
+M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. M8 adds the React booking demo and a documented synthetic administrator API fixture. M9–M24 remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The detailed specification describes intended behavior, not completed features.
 
 ## Product direction
 
@@ -26,7 +26,7 @@ The plan has three versions:
 
 The implemented backend uses Java 21, Spring Boot 4.1.1 and MyBatis Starter 4.0.0. The pinned Boot BOM manages Flyway 12.4.0 (including `flyway-mysql`), Connector/J 9.7.0, Jupiter 6.0.3, Mockito 5.23.0 and Testcontainers 2.0.5. Maven Wrapper 3.3.4 selects Maven 3.9.11 and checks the distribution SHA-256. Container versions are MySQL 8.4.11, Redis 8.10.2 and Temurin 21.0.10_7 JRE.
 
-Spring Security uses the Boot-managed version and its Nimbus JWT resource server. The React/TypeScript demo, RocketMQ and the V3 components are introduced in their planned milestones. No JPA data layer is used.
+Spring Security uses the Boot-managed version and its Nimbus JWT resource server. The demo pins React 19.3.0, TypeScript 7.0.2, Vite 8.3.2 and Playwright 1.63.0 with Node 24.19.0 and pnpm 11.25.0. RocketMQ and V3 components remain planned. No JPA data layer is used.
 
 ## Core design guarantees to implement and verify
 
@@ -90,6 +90,25 @@ pwsh -File ./infra/verify-compose.ps1
 This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
 
 GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1-core`), `codex/**`, pull requests and manual runs. Its Linux job executes the integration suite and Compose/image checks. A workflow file is not evidence of a successful remote CI run; inspect the actual Actions result after pushing.
+
+## Web demo and synthetic administration
+
+Install Node 24.19.0 and pnpm 11.25.0. From `frontend/` run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, then `pnpm dev`. Open `http://127.0.0.1:5173`. The Vite development proxy forwards `/api` to `http://127.0.0.1:8080`; copy `frontend/.env.example` to `frontend/.env` to configure the backend URL or public `VITE_API_BASE_URL`. Frontend environment values are public: never put keys or credentials there. A deployed frontend needs an explicit same-origin `/api` reverse proxy or an HTTPS API URL with an exact CORS origin; Vite's proxy is a development facility.
+
+To create synthetic catalog data, enable the local administrator bootstrap and supply your own synthetic email/password in the root `.env`, then start Compose as above. Run `pwsh -File ./infra/demo-synthetic.ps1`; its credential prompt logs into the ADMIN API. It creates a venue, section, eight physical seats, event, session, CNY price tier and publishes atomically, returning only resource IDs. Running it again creates another independent fixture. It never promotes an existing USER. Do not run this fixture script against real data.
+
+Register a synthetic USER in the UI, choose a published session, select 1–4 seats, hold, create an order, simulate failure and retry success, then open My tickets. Countdown and seat colors are hints; the server owns deadlines and availability. A lost hold response freezes the original selection and offers a retry with the same idempotency key. Access tokens and replay keys stay in tab memory; refresh uses HttpOnly cookies and masked CSRF. Closing/reloading a tab loses outstanding replay keys; query My orders to recover known orders. Simultaneous independent tabs sharing one refresh cookie can race its one-use rotation; replay revokes the family and requires sign-in.
+
+For a fully isolated real browser demo after building the jar and installing frontend dependencies:
+
+```powershell
+Push-Location frontend
+pnpm exec playwright install chromium
+Pop-Location
+pwsh -File ./infra/verify-compose.ps1 -Demo
+```
+
+Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and three real browser workflows (checkout, competing groups, lost-response replay/mobile), then verifies restart persistence and removes its own resources. It generates a synthetic seat-map screenshot under ignored `target/`; credential screenshots/traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
 
 ## Identity API
 

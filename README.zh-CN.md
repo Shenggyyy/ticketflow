@@ -8,7 +8,7 @@
 
 已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8–M24 的 UI 和后续能力仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
+M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8 增加 React 购票演示与文档化管理员合成数据 API 示例。M9–M24 仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论。详细规格描述目标，不代表功能已经完成。
 
 ## 产品方向
 
@@ -24,7 +24,7 @@ TicketFlow 是独立设计的 Java 后端项目，面向指定座位的活动售
 
 已实现后端使用 Java 21、Spring Boot 4.1.1、MyBatis Starter 4.0.0。固定 Boot BOM 管理 Flyway 12.4.0（含 `flyway-mysql`）、Connector/J 9.7.0、Jupiter 6.0.3、Mockito 5.23.0 和 Testcontainers 2.0.5。Maven Wrapper 3.3.4 固定 Maven 3.9.11，并校验分发包 SHA-256。容器固定 MySQL 8.4.11、Redis 8.10.2 和 Temurin 21.0.10_7 JRE。
 
-Spring Security 使用 Boot 管理的版本与 Nimbus JWT Resource Server。React/TypeScript 演示、RocketMQ 和 V3 组件在对应 Milestone 引入；不使用 JPA 数据层。
+Spring Security 使用 Boot 管理的版本与 Nimbus JWT Resource Server。前端固定 React 19.3.0、TypeScript 7.0.2、Vite 8.3.2、Playwright 1.63.0、Node 24.19.0 和 pnpm 11.25.0。RocketMQ 与 V3 组件仍是计划；不使用 JPA 数据层。
 
 ## 需要实现并验证的核心保证
 
@@ -88,6 +88,25 @@ pwsh -File ./infra/verify-compose.ps1
 该验证使用全新项目、随机宿主端口和合成凭据；重启 MySQL/Redis，检查数据与恢复，只清理自己创建的容器/数据卷。此 helper 在 Windows 和 POSIX 均要求 PowerShell 7。
 
 GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/**` 的 push、pull request 和手动运行。Linux job 执行集成套件及 Compose/镜像检查。写出 workflow 不代表远端 CI 已成功；push 后查看真实 Actions 结果。
+
+## 网页演示与合成管理员操作
+
+安装 Node 24.19.0 和 pnpm 11.25.0。在 `frontend/` 执行 `pnpm install --frozen-lockfile`、`pnpm test`、`pnpm build`、`pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 开发代理将 `/api` 转发到 `http://127.0.0.1:8080`；复制 `frontend/.env.example` 为 `frontend/.env` 可配置后端地址或公开的 `VITE_API_BASE_URL`。前端环境变量公开，不能放密钥或凭证。部署前端需要同源 `/api` 反向代理，或 HTTPS API 与精确 CORS origin；Vite 代理只用于开发。
+
+在根 `.env` 启用本地管理员 bootstrap，填写自己的合成邮箱/密码，按前述方式启动 Compose。执行 `pwsh -File ./infra/demo-synthetic.ps1`，通过凭证提示登录 ADMIN API。脚本创建场馆、分区、八个物理座位、活动、场次、CNY 价格档并原子发布，只返回资源 ID。重复运行创建另一套独立示例，不提升已有 USER 权限。不要对真实数据运行该示例。
+
+在 UI 注册合成 USER，选择公开场次和 1–4 座，持座、下单、模拟失败后重试成功，再查看“我的票”。倒计时和座位颜色只是提示，期限与库存由服务端裁决。持座响应丢失时冻结原选择，使用同一幂等 key 重试。access token 与 key 只保存在当前 tab 内存，refresh 使用 HttpOnly Cookie 和 masked CSRF。关闭或刷新 tab 会丢失未确认请求的 key；已知订单可从 My orders 恢复。共享同一 refresh Cookie 的独立 tab 同时刷新会竞争一次性轮换；重放会撤销 family，需要重新登录。
+
+构建 jar 并安装前端依赖后，可运行完全隔离的真实浏览器演示：
+
+```powershell
+Push-Location frontend
+pnpm exec playwright install chromium
+Pop-Location
+pwsh -File ./infra/verify-compose.ps1 -Demo
+```
+
+Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和三个真实浏览器流程（结算、交叠组竞争、响应丢失重试/移动布局），再验证重启持久化并清理自己的资源。合成座位图截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
 ## 身份 API
 
