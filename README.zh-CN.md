@@ -4,11 +4,38 @@
 
 [English](README.md) · [完整项目规格](PROJECT_SPEC.md) · [开发路线](ROADMAP.md)
 
-## 当前状态
+## V1 概览
 
-已实现 M0 工程底座与 M1 身份模块：唯一标准化账户、PBKDF2 密码哈希、JWT 访问认证、USER/ADMIN 授权、哈希刷新会话、轮换/重放撤销，以及 CSRF 和显式 CORS 策略。
+TicketFlow 是基于 Java 21 和 Spring Boot 的模块化单体，提供中英双语 React 界面。管理员定价并发布场次，登录用户可一次锁定 1–4 个座位，按服务端价格快照下单，模拟支付失败后重试，再查看本人电子票。MySQL 负责库存裁决，结算和出票在同一事务中提交。V1 的 Redis 仅用于连接和健康检查。公平准入、分布式预占、消息队列和 AI 功能均属后续计划。
 
-M2 增加管理员场馆/分区/物理座位管理，以及有界、有序的布局读取；M3 增加活动、UTC 场次、CNY 定价、权威库存与原子发布；M4 增加原子 hold、重试幂等、归属取消和有界到期清理；M5 增加快照定价订单、重复安全下单和统一 hold/订单过期及取消；M6 增加显式启用的模拟支付和包含最小票权益的原子结算。M7 增加受保护票凭证、不可变展示快照、本人票查询与二维码。M8 增加 React 购票演示与文档化管理员合成数据 API 示例。M9 增加错误分类、有界入口预算、脱敏 JSON 关联日志、真实查询计划比较、完整 HTTP/数据库及失败/竞争测试、OpenAPI 和架构说明。V1（M0–M9）已实现，V2/V3（M10–M24）仍是计划。`/actuator/health` 只返回聚合健康状态。没有任何吞吐、延迟或生产可用性结论；规格还描述了计划中的扩展。
+### 快速演示
+
+从 `main` 的干净副本开始，准备 JDK 21、支持 Linux 容器的 Docker Compose、PowerShell 7、Node 24.19.0 和 pnpm 11.25.0。在仓库根目录执行以下命令。[隔离演示脚本](infra/verify-compose.ps1) 自动生成合成凭据与数据，使用随机本地端口运行 Playwright，退出时只清理自己的容器和数据卷。无需配置 `.env`。
+
+```powershell
+.\mvnw.cmd -B -ntp -DskipTests package
+Push-Location frontend
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+Pop-Location
+pwsh -File ./infra/verify-compose.ps1 -Demo
+```
+
+Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。手动演示时，先配置合成 ADMIN 并[启动 Compose](#运行与测试)，再按[网页演示](#网页演示与合成管理员操作)发布场次。切换到 USER 登录，选两座、成组锁座、下单，先模拟失败再模拟成功，最后查看两张本人电子票。
+
+### 验证证据
+
+`main` [验证提交 `37d41f8`](https://github.com/Shenggyyy/ticketflow/commit/37d41f8ad5aaf8eca587be0305be1fc7ee9308f7) · [已通过的 GitHub Actions 运行与日志](https://github.com/Shenggyyy/ticketflow/actions/runs/37110288215)
+
+| 检查 | 复现命令 | 该提交通过的项目 |
+|---|---|---|
+| Java | `.\mvnw.cmd -B -ntp -Pintegration verify` | 26 项单元测试、73 项集成测试 |
+| 前端 | 在 `frontend/` 执行 `pnpm test` 和 `pnpm build` | 22 项测试及生产构建 |
+| 浏览器 | 上述隔离演示 | 购票 8 项、管理与目录 6 项 |
+
+[HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) 让 100 个不同的预认证用户在同一起跑屏障后争抢一个可售座位，请求经过 MockMvc、Spring Security 和真实 MySQL。在受控时间、无取消和到期的条件下，**1 次锁座成功，99 次返回 409 `SEAT_UNAVAILABLE`**，限流、超时和系统错误均为 0。数据库仅产生一条 hold 和一条持座明细，售出和出票均为 0。该实验只验证并发正确性，未测量 QPS、TCP 吞吐、延迟分位数或生产容量。
+
+[FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) 重放双座锁座与下单请求，模拟一次支付失败，再用不同 key 并发确认 4 次，断言仅成功结算一次、本人获得两张票。请求冲突见 [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java)，过期旧任务见 [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java)，支付与取消或到期的竞争见 [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java)。
 
 ## 产品方向
 
@@ -59,16 +86,18 @@ bash ./mvnw spring-boot:run
 运行完整本地基础设施：
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# 手动演示时设置 ADMIN_BOOTSTRAP_ENABLED=true，填写合成的 ADMIN_BOOTSTRAP_EMAIL 和 ADMIN_BOOTSTRAP_PASSWORD。
 # 在 .env 填写 DB_PASSWORD、MYSQL_ROOT_PASSWORD、REDIS_PASSWORD、JWT_KEY、TICKET_CREDENTIAL_KEY。
 # 本地分别生成两个独立密钥（JWT_KEY、TICKET_CREDENTIAL_KEY）：[Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
-docker compose --env-file .env -f infra/compose.yml down
+# 演示结束后再停止服务
+# docker compose --env-file .env -f infra/compose.yml down
 ```
 
-POSIX 使用 `cp .env.example .env` 和 `bash ./mvnw` 完成等义步骤。Compose 使用 `.env` 插值；Maven/Spring 不会自动将该文件导入宿主进程。宿主运行 `local` 时，需将同样的值导出为环境变量。默认宿主端口为 3306/6379/8080，均只绑定 loopback；占用时在 `.env` 修改。容器间使用服务名和内部端口。`down` 保留命名数据卷。
+POSIX 使用 `test -e .env || cp .env.example .env` 和 `bash ./mvnw` 完成等义步骤。Compose 使用 `.env` 插值；Maven/Spring 不会自动将该文件导入宿主进程。宿主运行 `local` 时，需将同样的值导出为环境变量。默认宿主端口为 3306/6379/8080，均只绑定 loopback；占用时在 `.env` 修改。容器间使用服务名和内部端口。`down` 保留命名数据卷。
 
 | Profile | 行为 |
 |---|---|
@@ -87,7 +116,7 @@ pwsh -File ./infra/verify-compose.ps1
 
 该验证使用全新项目、随机宿主端口和合成凭据；重启 MySQL/Redis，检查数据与恢复，只清理自己创建的容器/数据卷。此 helper 在 Windows 和 POSIX 均要求 PowerShell 7。
 
-GitHub Actions 配置覆盖 `main`、`feat/**`（含 `feat/v1-core`）、`codex/**` 的 push、pull request 和手动运行。Linux job 执行集成套件及 Compose/镜像检查。写出 workflow 不代表远端 CI 已成功；push 后查看真实 Actions 结果。
+[GitHub Actions](.github/workflows/ci.yml) 覆盖 `main`、`feat/**` 和 `codex/**` 上的 push，以及 pull request 和手动运行。新提交的结果以对应 SHA 的运行记录为准。
 
 ## 网页演示与合成管理员操作
 
@@ -96,8 +125,6 @@ V1 是第一个事务闭环版本，不代表整个高并发、分布式及 AI �
 使用自己的合成 bootstrap ADMIN 账户登录，进入**管理活动**（`/#admin`）。中英管理网页通过现有 API 创建场馆、分区、座位批次、活动、场次及精确 CNY 价格，再检查并确认原子发布。布局编辑器支持拖动、方向键、表单编辑和删除**未保存草稿**；数据库中已有座位只读。发布仍由后端冻结布局和价格。创建接口并非幂等：响应丢失或成功响应格式损坏时阻止写操作，须刷新、核对服务器数据并明确恢复。
 
 **填入有效演示时间**为新合成场次准备开放销售窗口，不延长已有场次。过期示例须通过正常创建流程另建，不能直接改数据库或绕过截止规则。`/#api` 可筛选和展开 OpenAPI 操作、schema 与占位请求示例，不发送写请求。列表按每批 20 条加载服务器分页，搜索作用于已加载活动。管理页面提供三步演示路线。
-
-`HundredUserRaceIT` 使用 100 个不同的预认证账户，在同一起跑屏障后竞争单个可售座位，经过真实 MockMvc 鉴权/过滤链/Controller 与真实 MySQL。受控执行为 **1 成功、99 库存冲突，限流/超时/系统错误均为 0**；数据库仅一条 hold 和一条持座明细，没有售出座位或票。实验无取消/过期、采用受控时间，补充已有成组和结算竞争。它不是 TCP、k6、吞吐或 P95/P99 压测；容量和 V1/V2 对照仍由 V2 M17 交付。
 
 安装 Node 24.19.0 和 pnpm 11.25.0（需要时执行 `npm install --global pnpm@11.25.0`）。在 `frontend/` 执行 `pnpm install --frozen-lockfile`、`pnpm test`、`pnpm build`、`pnpm dev`，打开 `http://127.0.0.1:5173`。Vite 开发代理将 `/api` 转发到 `http://127.0.0.1:8080`；复制 `frontend/.env.example` 为 `frontend/.env` 可配置后端地址或公开的 `VITE_API_BASE_URL`。前端环境变量公开，不能放密钥或凭证。部署前端需要同源 `/api` 反向代理，或 HTTPS API 与精确 CORS origin；Vite 代理只用于开发。Compose 的 CORS 通过 `ALLOWED_ORIGINS` 配置，宿主 Spring 进程直接使用 `TICKETFLOW_SECURITY_ALLOWED_ORIGINS`。
 
@@ -111,14 +138,7 @@ V1 是第一个事务闭环版本，不代表整个高并发、分布式及 AI �
 
 倒计时和座位颜色只是提示，期限与库存由服务端裁决。持座响应丢失时冻结原选择，使用同一幂等 key 重试。access token 与 key 只保存在当前 tab 内存，refresh 使用 HttpOnly Cookie 和 masked CSRF。关闭或刷新 tab 会丢失未确认请求的 key；已知订单可从“我的订单”恢复。共享同一 refresh Cookie 的独立 tab 同时刷新会竞争一次性轮换；重放会撤销 family，需要重新登录。
 
-构建 jar 并安装前端依赖后，可运行完全隔离的真实浏览器演示：
-
-```powershell
-Push-Location frontend
-pnpm exec playwright install chromium
-Pop-Location
-pwsh -File ./infra/verify-compose.ps1 -Demo
-```
+隔离浏览器演示的完整命令见[快速演示](#快速演示)。
 
 Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和十四个浏览器检查（含管理员创建发布到消费者购票、管理员响应丢失/格式损坏和受控分页）：人工编写的合成活动文案、搜索/海报回退/座位工具/手机长文本、结算与凭证焦点、交叠组竞争、响应丢失重试/移动布局及取消后再次预订、双语预订/支付/票状态保持、语言恢复/加载/空态/错误/表单反馈、偏好存储受限、完整手机双语购票，以及编码认证路径 CSRF/预算。独立浏览器测试组之间仅重启自己的 app，保留默认认证预算；随后验证重启持久化并清理自己的资源。合成桌面/移动截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
@@ -194,7 +214,7 @@ pnpm --package=@redocly/cli@2.57.0 dlx redocly lint docs/openapi.json --extends=
 | 前端 `pnpm test` / `pnpm build` | 内存认证/CSRF、单次共享刷新、key 保留、精确金额/ID、429 等待提示；TypeScript 和生产 bundle |
 | `verify-compose.ps1 -Demo` | 真实管理员脚本、Chromium/本机 Edge UI、移动宽度、未知响应重放、依赖重启持久化、健康和非 root 镜像 |
 
-对获得访问授权的 `feat/v1-core` 干净 clone，执行 Maven 集成验证、安装/测试/构建锁定前端、安装 Playwright 浏览器、校验 OpenAPI，再执行 `pwsh -File ./infra/verify-compose.ps1 -Demo`。helper 自动生成合成秘密，使用独立随机端口/project，仅清理自身资源；此验证无需预先填写环境文件。缺少 Docker/浏览器/runtime 时测试会失败。CI 在 Ubuntu 按这些公开源码步骤执行；应检查真实运行结果，不能把 workflow 配置当作通过证据。
+要复现[验证证据](#验证证据)，使用表中所对应的 `main` 历史提交。在干净副本上执行 Maven 集成验证、安装并测试和构建锁定的前端、安装 Playwright 浏览器、校验 OpenAPI，再执行 `pwsh -File ./infra/verify-compose.ps1 -Demo`。缺少 Docker、浏览器或运行时会导致相应检查失败。
 
 V1 限制：仅模拟资金；没有退款、转让、核销或凭证密钥轮换流程；没有公平排队、候补、实时库存推送、MQ 或分布式限流。演示 UI 按每批 20 条加载服务器分页；没有全库搜索。凭证密钥须跨重启/备份保留。Firefox/Safari、生产部署、对抗韧性和容量/压测没有验证结论；功能性竞争测试不是吞吐基准。
 
