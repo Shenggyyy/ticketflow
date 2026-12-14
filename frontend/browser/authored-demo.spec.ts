@@ -1,12 +1,41 @@
 import { test, expect } from '@playwright/test';
 
+test('photo catalog links a city search to the matching published show, price and seat map', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.locator('.hero')).toHaveCSS('--photo', /12265693\.jpg/);
+  const search = page.getByRole('searchbox');
+  await search.fill('广州');
+  const show = page.locator('.event-card').filter({ hasText: '暮色回响' });
+  await expect(show).toContainText('CNY 168.00');
+  await expect(show.locator('img')).toHaveAttribute('src', '/shows/1047442.jpg');
+  await expect.poll(() => show.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  await search.clear();
+  await page.locator('.category-filters').getByRole('button', { name: '音乐节', exact: true }).click();
+  await expect(page.locator('.event-card')).toHaveCount(1);
+  await show.click();
+  await expect(page.locator('.session-header img')).toHaveAttribute('src', '/shows/1047442.jpg');
+  await expect(page.locator('.session-venue')).toHaveText('广州 · 南岸露天剧场');
+  await page.locator('.session-option').click();
+  await expect(page.locator('.seat')).toHaveCount(24);
+  await page.locator('.seat').first().click();
+  await expect(page.locator('.summary-total')).toContainText('CNY 168.00');
+  await page.getByRole('button', { name: 'English', exact: true }).click();
+  await expect(page.locator('.session-venue')).toHaveText('Guangzhou · Southbank Amphitheatre');
+  await expect(page.locator('.session-header h2')).toHaveText('Dusk Echoes · City Music Festival');
+  await expect(page.locator('.seat[aria-pressed=true]')).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});
+
 test('authored synthetic fixture copy switches in cards and details without replacing business state', async ({ page }) => {
   // The Compose demo helper creates this exact fixture through the administrator API.
   if (!process.env.TICKETFLOW_DEMO_URL) throw new Error('Use infra/verify-compose.ps1 -Demo.');
   await page.goto('/');
   const card = page.getByRole('button', { name: /合成演示之夜/ });
   await expect(card).toContainText('CNY 128.00');
-  await expect(card).toContainText('Asia/Shanghai');
+  await expect(card.locator('.event-facts')).toContainText(/\d{4}年\d+月\d+日/);
+  await expect(card.locator('.event-facts')).toContainText(/[\u4e00-\u9fff]+ · [\u4e00-\u9fff]+/);
+  await expect(card).not.toContainText(/Asia\/Shanghai|场馆\s*#\d+/);
   await page.screenshot({ path: '../target/redesign-home-zh.png', fullPage: true });
   await page.getByRole('link', { name: '登录', exact: true }).click();
   await page.screenshot({ path: '../target/redesign-login-zh.png', fullPage: true });

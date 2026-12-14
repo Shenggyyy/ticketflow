@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from './i18n-react.tsx';
+import { demoPoster } from './demo-copy.ts';
 import type { Event } from './types.ts';
 
 type IconName = 'ticket' | 'calendar' | 'pin' | 'arrow' | 'search' | 'clock' | 'check' | 'seat' | 'user' | 'close' | 'refresh' | 'lock';
@@ -17,16 +18,22 @@ const paths: Record<IconName, ReactNode> = {
 export function Icon({ name }: { name: IconName }) {
   return <svg className="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
+const soundWaves = <svg className="poster-graphic" aria-hidden="true" viewBox="0 0 420 230" preserveAspectRatio="xMidYMid slice">
+  <circle cx="285" cy="101" r="65" fill="var(--disc)"/>
+  <g fill="none" stroke="currentColor">
+    {Array.from({ length: 30 }, (_, i) => <path key={i}
+      d={`M -10 ${116 + 5*i} C 100 ${-12 + 5*i} 137 ${277 - 4*i} 248 ${157 + 2*i} S 374 ${36 + 5*i} 440 ${114 - 3*i}`}/>)}
+  </g>
+</svg>;
+
 /** Public poster only; original artwork remains available for missing or failed images. */
 export function Poster({ event, index = 0 }: { event: Event; index?: number }) {
   const { category } = useI18n();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [event.posterUrl]);
-  const url = event.posterUrl && /^https:\/\//i.test(event.posterUrl) ? event.posterUrl : null;
+  const url = event.posterUrl && /^https:\/\//i.test(event.posterUrl) ? event.posterUrl : demoPoster(event);
+  const [failed, setFailed] = useState<string | null>(null);
   return <div className={`event-art tone-${index % 3}`}>
     <span>{category(event.category)}</span>
-    {url && !failed ? <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)}/> : <div className="poster-graphic" aria-hidden="true"><i/><i/><i/><b>{String(index + 1).padStart(2, '0')}</b><em>TicketFlow</em></div>}
-    <div className="poster-edge" aria-hidden="true"/>
+    {url && url !== failed ? <img src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(url)}/> : soundWaves}
   </div>;
 }
 export function Empty({ title, hint, children, loading = false }: { title: string; hint?: string; children?: ReactNode; loading?: boolean }) {

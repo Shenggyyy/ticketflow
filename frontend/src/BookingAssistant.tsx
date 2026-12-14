@@ -31,9 +31,14 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
   const request = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => () => request.current?.abort(), []);
-  useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [history, pending]);
+
+  function showLatest() {
+    const container = log.current;
+    const reply = container?.lastElementChild?.querySelector<HTMLElement>('.assistant-reply');
+    // A long reply should open at its first line, without scrolling the page.
+    if (container && reply) container.scrollTop = reply.offsetTop - 8;
+  }
+  useEffect(showLatest, [history]);
 
   async function run(progress: Progress, action: () => Promise<void>) {
     if (lock.current) return;
@@ -46,7 +51,7 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
     } finally { lock.current = false; request.current = null; setPending(null); setStep(null); }
   }
 
-  function send(message: string) {
+  function send(message: string, fromInput = false) {
     if (!message) return;
     void run('assistantPending', async () => {
       request.current = new AbortController();
@@ -56,7 +61,8 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
         request.current.signal,
       ));
       setHistory(old => [...old.slice(-19), { message, reply: result.reply, steps: result.steps }]);
-      setCards(result.cards); setReceivedAt(Date.now()); setDraft('');
+      setCards(result.cards); setReceivedAt(Date.now());
+      if (fromInput) setDraft('');
     });
   }
 
@@ -74,19 +80,31 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
     });
   }
 
-  return <details className="assistant panel">
+  return <details className="assistant panel" onToggle={event => { if (event.currentTarget.open) showLatest(); }}>
     <summary><Icon name="seat"/>{t('assistant')}<Icon name="arrow"/></summary>
     <p className="muted">{t('assistantHint')}</p>
-    <div ref={log} className="assistant-log" role="log" aria-label={t('assistant')}>
+    <div className="assistant-shortcuts">
+      <button type="button" disabled={!!pending} onClick={() => send(t('assistantHelp'))}>{t('assistantHelp')}</button>
+      <button type="button" disabled={!!pending} onClick={() => send(t('assistantSuggest'))}><Icon name="ticket"/>{t('assistantSuggest')}</button>
+    </div>
+    <div ref={log} className="assistant-log" role="log" tabIndex={history.length ? 0 : undefined} aria-label={t('assistant')}>
       {history.map(({ message, reply, steps }, i) => <div key={i}>
         <p className="assistant-ask">{message}</p>
-        <p>{reply}</p>
+        <p className="assistant-reply">{reply}</p>
         {steps.length > 0 && <ol aria-label={t('assistantSteps')}>
           {steps.filter(tool => Object.hasOwn(tools, tool)).map((tool, j) =>
             <li key={j}><Icon name="check"/>{t(tools[tool])}</li>)}
         </ol>}
       </div>)}
     </div>
+    {pending === 'assistantPending' && <p role="status" className="assistant-progress">
+      <Icon name="clock"/>{step ? t('assistantStep', { label: t(step) }) : t(pending)}
+    </p>}
+    <form onSubmit={e => { e.preventDefault(); send(draft.trim(), true); }}>
+      <input aria-label={t('assistantInput')} placeholder={t('assistantExample')} maxLength={500} autoComplete="off"
+        disabled={!!pending} value={draft} onChange={e => setDraft(e.target.value)}/>
+      <button className="primary" disabled={!!pending || !draft.trim()}>{t('assistantSend')}<Icon name="arrow"/></button>
+    </form>
     <div className="assistant-options">
       {cards.map((card, index) => {
         const number = index + 1, { hold } = card;
@@ -114,15 +132,8 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
         </article>;
       })}
     </div>
-    {pending && <p role="status" className="assistant-progress">
-      <Icon name="clock"/>{step ? t('assistantStep', { label: t(step) }) : t(pending)}
-    </p>}
+    {pending && pending !== 'assistantPending' && <p role="status" className="assistant-progress"><Icon name="clock"/>{t(pending)}</p>}
     {notice && <p role="status" className="message success">{t(notice)}</p>}
     {failure && <p role="alert" className="message error">{failure.code === 'CHAT_FAILED' ? t('assistantError') : errorText(t, failure)}</p>}
-    <form onSubmit={e => { e.preventDefault(); send(draft.trim()); }}>
-      <input aria-label={t('assistantInput')} placeholder={t('assistantExample')} maxLength={500} autoComplete="off"
-        disabled={!!pending} value={draft} onChange={e => setDraft(e.target.value)}/>
-      <button className="primary" disabled={!!pending || !draft.trim()}>{t('assistantSend')}<Icon name="arrow"/></button>
-    </form>
   </details>;
 }

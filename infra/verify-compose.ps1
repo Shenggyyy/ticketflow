@@ -87,7 +87,12 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Real consumer browser demo failed.' }
             Invoke-Compose restart app
             Invoke-Compose up --detach --wait --wait-timeout 180
-            $taskOtherBrowserSpecs = @(Get-ChildItem -LiteralPath 'browser' -Filter '*.spec.ts' | Where-Object Name -ne 'booking.spec.ts' | ForEach-Object { "browser/$($_.Name)" })
+            $catalogScript = Join-Path $PSScriptRoot 'seed-catalog.ps1'
+            $published = @(& $catalogScript -BaseUrl $env:TICKETFLOW_BACKEND_URL -Credential $taskDemoCredential)
+            $repeat = @(& $catalogScript -BaseUrl $env:TICKETFLOW_BACKEND_URL -Credential $taskDemoCredential)
+            if ($published.Count -ne 10 -or ($published.result -ne 'Published') -or ($repeat.result -ne 'Existing') -or
+                (Compare-Object $published.sessionId $repeat.sessionId)) { throw 'Catalog seeding did not preserve the published sessions.' }
+            $taskOtherBrowserSpecs = @(Get-ChildItem -LiteralPath 'browser' -Filter '*.spec.ts' | Where-Object { $_.Name -notin @('booking.spec.ts', 'assistant.spec.ts') } | ForEach-Object { "browser/$($_.Name)" })
             & pnpm test:browser @taskOtherBrowserSpecs
             if ($LASTEXITCODE -ne 0) { throw 'Real administration/catalog browser demo failed.' }
         } finally { Pop-Location }

@@ -15,7 +15,7 @@ function useLanguageState() {
     sessionTime: (start: string, timezone: string) => sessionTime(start, timezone, locales[language]),
     status: (value: string) => statusText(t, value),
     category: (value: string) => categoryText(t, value),
-    eventCopy: (event: Event) => demoEventCopy(t, event),
+    eventCopy: (event: Event) => demoEventCopy(language, event),
     ticketEventName: (ticket: Ticket) => demoTicketEventName(t, ticket),
   };
 }
