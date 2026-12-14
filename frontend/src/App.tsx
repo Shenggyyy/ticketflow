@@ -9,6 +9,7 @@ import { CredentialPanel, Empty, Icon, Poster, Steps } from './ui.tsx';
 import './style.css';
 import { AdminWorkspace } from './AdminWorkspace.tsx';
 import { ApiReference } from './ApiReference.tsx';
+import { BookingAssistant } from './BookingAssistant.tsx';
 
 const api = new ApiClient(import.meta.env.VITE_API_BASE_URL ?? '/api/v1');
 type Route = 'events' | 'orders' | 'tickets' | 'account' | 'admin' | 'api';
@@ -165,6 +166,10 @@ return <>
       <div className="demo-label"><span className="status-dot"/>{t('demo')}</div>
       {error && <div role="alert" className="message error"><Icon name="lock"/><span>{errorText(t, error)}</span><button onClick={() => setError(null)} aria-label={t('dismissError')}><Icon name="close"/></button></div>}
       {notice && <div role="status" className="message success"><Icon name="check"/><span>{t(notice)}</span></div>}
+      {user?.role === 'USER' && <div hidden={route !== 'events'}>
+        <BookingAssistant key={user.id} actor={user.id} api={api} now={now}
+          onPaid={() => { setNotice('paidNotice'); navigate('tickets'); }}/>
+      </div>}
       {route === 'admin' && (user?.role === 'ADMIN' ? <AdminWorkspace key={user.id} api={api} onPublished={() => { void api.get<Event[]>('/events', false).then(value => { setEvents(value); setEventPage(0); setMoreEvents(value.length === 20); }).catch(failure => setError(describeError(failure))); }}/> : <Empty title={t('adminAccess')}><a className="button primary" href="#account">{t('signIn')}</a></Empty>)}
       {route === 'api' && <ApiReference/>}
       {route === 'account' && <div className="account-layout"><aside className="account-art"><div className="account-art-top"><Icon name="ticket"/>TicketFlow</div><h2>{t('heroTitle')}</h2><p>{t('accountHint')}</p><div className="art-orbits" aria-hidden="true"><i/><i/><i/></div></aside>

@@ -90,7 +90,9 @@ class Service:
             self.chats[key] = Conversation()
         return self.chats[key]
 
-    async def chat(self, token: str, conversation: str, message: str, language="zh") -> dict:
+    async def chat(
+        self, token: str, conversation: str, message: str, language="zh", *, progress=None
+    ) -> dict:
         conversation = str(UUID(conversation))
         if not 1 <= len(message.strip()) <= 500 or language not in ("zh", "en"):
             raise ValueError("Invalid request")
@@ -107,7 +109,7 @@ class Service:
             chat = self.session(user["id"], conversation)
             async with chat.lock:
                 chat.used = monotonic()
-                turn = Turn(chat, Tools(api, conversation), self.trace, self.planner)
+                turn = Turn(chat, Tools(api, conversation), self.trace, self.planner, progress)
                 try:
                     with tracing_context(enabled=False):
                         state = await turn.run(message)

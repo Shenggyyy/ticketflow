@@ -1,4 +1,5 @@
 import asyncio
+import json
 from uuid import uuid4
 
 import httpx
@@ -120,6 +121,14 @@ async def test_chat_rejects_missing_identity_and_untrusted_fields(demo, monkeypa
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["code"] == "options"
         assert "synthetic-session" not in response.text
+        demo.decisions.append(decision("reserve", option=1))
+        http.headers["Accept"] = "application/x-ndjson"
+        streamed = await http.post("/agent/chat", json=body)
+        first, last = map(json.loads, streamed.text.splitlines())
+        assert first == {"step": "hold_seats"}
+        assert last["result"]["code"] == "held"
+        demo.role = "ADMIN"
+        assert (await http.post("/agent/chat", json=body)).status_code == 403
 
 
 @pytest.mark.parametrize("changes", [{"quantity": 5}, {"budget_yuan": "1.111"}, {"date": "bad"}])

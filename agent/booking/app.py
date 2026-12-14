@@ -1,7 +1,11 @@
+import asyncio
+import json
+from contextlib import suppress
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field
 
@@ -19,17 +23,59 @@ class Chat(Strict):
     language: Literal["zh", "en"] = "zh"
 
 
+async def stream_chat(*args):
+    events = asyncio.Queue()
+
+    async def run():
+        try:
+            return await service.chat(*args, progress=events.put_nowait)
+        finally:
+            events.put_nowait(None)
+
+    task = asyncio.create_task(run())
+    # Preserve normal HTTP authentication errors before any tool has started.
+    try:
+        first = await events.get()
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if first is None:
+        return await task
+
+    async def lines():
+        try:
+            step = first
+            while step is not None:
+                yield json.dumps({"step": step}) + "\n"
+                step = await events.get()
+            yield json.dumps({"result": await task}, ensure_ascii=False) + "\n"
+        except (BackendError, TimeoutError, RuntimeError, ValueError):
+            yield '{"error":true}\n'
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/agent/chat")
 async def chat(
     body: Chat,
     response: Response,
     auth: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+    accept: Annotated[str, Header()] = "",
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await service.chat(
-            auth.credentials, str(UUID(body.conversationId)), body.message, body.language
-        )
+        args = (auth.credentials, str(UUID(body.conversationId)), body.message, body.language)
+        if "application/x-ndjson" in accept:
+            return await stream_chat(*args)
+        return await service.chat(*args)
     except ValueError:
         raise HTTPException(422, "Invalid conversation") from None
     except BackendError as exc:

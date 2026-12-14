@@ -69,13 +69,16 @@ def check_snapshot(hold, card):
 
 
 class Turn:
-    def __init__(self, chat: Conversation, tools: Tools, trace: Trace, planner=decide):
+    def __init__(
+        self, chat: Conversation, tools: Tools, trace: Trace, planner=decide, progress=None
+    ):
         self.chat = chat
         self.tools = tools
         self.tools.sessions = chat.sessions.copy()
         self.tools.cards = chat.cards.copy()
         self.trace = trace
         self.planner = planner
+        self.progress = progress
         self.id = uuid4().hex
         self.steps = []
         self.usage = {"input": 0, "output": 0, "cost": 0.0}
@@ -174,6 +177,8 @@ class Turn:
     async def execute(self, state: State):
         name, args = state["name"], state["args"]
         self.steps.append(name)
+        if self.progress:
+            self.progress(name)
         start = monotonic()
         result = {"error": "INTERRUPTED"}
         if name == "hold_seats":

@@ -10,9 +10,34 @@ export class ApiError extends Error {
   }
 }
 
+async function readChatStream(body: NonNullable<Response['body']>, onStep: (step: string) => void) {
+  const reader = body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      const lines = (pending + decoder.decode(value, { stream: !done })).split('\n');
+      pending = done ? '' : lines.pop()!;
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const frame = JSON.parse(line);
+        if (frame?.error) throw new Error('Chat interrupted');
+        if (frame?.result) return frame.result;
+        if (typeof frame?.step !== 'string') throw new Error('Unexpected progress frame');
+        onStep(frame.step);
+      }
+      if (done || pending.length > 262144) throw new Error('Missing chat result');
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 /** Access tokens, replay keys and refresh coordination stay in this tab's memory. */
 export class ApiClient {
   private token: string | null = null;
+  private actor: string | null = null;
   private refreshFlight: Promise<Account> | null = null;
   private sessionListener: (account: Account | null) => void = () => {};
   private keys = new Map<string, string>();
@@ -29,8 +54,14 @@ export class ApiClient {
     return key;
   }
   forgetKey(operation: string) { this.keys.delete(operation); }
-  private clearSession() { this.token = null; this.keys.clear(); this.sessionListener(null); }
-  private accept(grant: AccessGrant) { this.token = grant.accessToken; this.sessionListener(grant.user); return grant.user; }
+  private clearSession() { this.actor = null; this.token = null; this.keys.clear(); this.sessionListener(null); }
+  private accept(grant: AccessGrant) {
+    if (grant.user.id !== this.actor) this.keys.clear();
+    this.actor = grant.user.id; this.token = grant.accessToken; this.sessionListener(grant.user); return grant.user;
+  }
+  requireUser(id: string) {
+    if (this.actor !== id || !this.token) throw new ApiError(401, 'UNAUTHENTICATED', 'Session changed');
+  }
   private async error(response: Response): Promise<never> {
     let body: { code?: unknown; requestId?: unknown } = {};
     try { const value = await response.json(); if (value && typeof value === 'object') body = value; } catch { /* A proxy may return a non-JSON error. */ }
@@ -62,11 +93,43 @@ export class ApiClient {
     return this.refreshFlight;
   }
   async logout() { try { await this.auth<void>('/auth/logout'); } finally { this.clearSession(); } }
-  private async response(path: string, options: RequestInit, authenticated: boolean, retry = true): Promise<Response> {
-    const headers = new Headers(options.headers);
+  private headers(authenticated: boolean, initial?: HeadersInit) {
+    const headers = new Headers(initial);
     if (authenticated && this.token) headers.set('Authorization', 'Bearer ' + this.token);
+    return headers;
+  }
+  async chat(
+    actor: string, body: { conversationId: string; message: string; language: 'en' | 'zh' },
+    onStep?: (step: string) => void, signal?: AbortSignal, retry = true,
+  ): Promise<unknown> {
+    this.requireUser(actor);
+    const timeout = AbortSignal.timeout(65_000);
+    const response = await this.transport('/agent/chat', {
+      method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      headers: this.headers(true, { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }),
+      body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    this.requireUser(actor);
+    if (retry && response.status === 401) {
+      await this.refresh();
+      return this.chat(actor, body, onStep, signal, false);
+    }
+    if (!response.ok) return this.error(response);
+    const result = response.body && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')
+      ? await readChatStream(response.body, step => { this.requireUser(actor); onStep?.(step); })
+      : await response.json();
+    this.requireUser(actor);
+    return result;
+  }
+  private async response(path: string, options: RequestInit, authenticated: boolean, retry = true): Promise<Response> {
+    const actor = this.actor, headers = this.headers(authenticated, options.headers);
     const response = await this.send(path, { ...options, headers });
-    if (response.status === 401 && authenticated && retry) { await this.refresh(); return this.response(path, options, true, false); }
+    if (response.status === 401 && authenticated && retry) {
+      if (actor) this.requireUser(actor);
+      await this.refresh();
+      if (actor) this.requireUser(actor);
+      return this.response(path, options, true, false);
+    }
     if (!response.ok) return this.error(response);
     return response;
   }
