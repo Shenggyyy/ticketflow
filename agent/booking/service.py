@@ -1,0 +1,120 @@
+"""Short-lived, authenticated conversations. Only Java knows the current actor."""
+
+import asyncio
+from time import monotonic
+from uuid import UUID
+
+import httpx
+from langsmith import tracing_context
+
+from .client import BackendError, Client
+from .config import TURN_SECONDS, backend_url
+from .flow import Conversation, Turn
+from .model import decide
+from .tools import Tools
+from .trace import Trace
+
+MESSAGES = {
+    "options": (
+        "以下方案符合条件。可以选一个预留，或继续修改条件。",
+        "Choose an option to hold or change your filters.",
+    ),
+    "held": (
+        "已预留。请核对座位和总价，点击确认购买才会下单并模拟支付。",
+        "Seats held. Check the details and click Confirm purchase to order and simulate payment.",
+    ),
+    "hold": (
+        "这组座位仍在预留中。请先确认购买或放弃。",
+        "This hold is active. Confirm or release it first.",
+    ),
+    "inactive": ("预留已结束，请重新选座。", "The hold has ended. Please select seats again."),
+    "no_sessions": (
+        "本次搜索没有找到在售场次，请换个日期或关键词。",
+        "No on-sale sessions found in this search. Try another date or title.",
+    ),
+    "no_seats": (
+        "检查的场次里没有符合条件的座位。可以调整预算、分区或连座要求。",
+        "No matching seats in the sessions checked. Try changing the budget, section or adjacency.",
+    ),
+    "clarify": (
+        "请说明活动、日期、张数或要预留的方案。购买需点击确认。",
+        "Specify a show, date, quantity or option to hold. Purchases require a click.",
+    ),
+    "invalid": (
+        "请检查条件，每次可选 1–4 张，预算请用元表示。",
+        "Check the filters. Choose 1–4 seats and a budget in yuan.",
+    ),
+    "unknown": (
+        "上次预留结果未知，请发送“重试预留”使用原请求重试。",
+        "The hold result is unknown. Send 'retry hold' to repeat the same request.",
+    ),
+    "limit": ("本轮已到操作上限，请检查当前预留。", "Turn limit reached. Check your hold."),
+}
+
+
+def response(turn: Turn, state: dict, language: str) -> dict:
+    code = state["code"]
+    en = language == "en"
+    if code == "sessions":
+        reply = "\n".join(f"{s['eventName']} · {s['startTime']}" for s in state["result"][:10])
+    else:
+        reply = MESSAGES[code][en]
+    if turn.tools.truncated:
+        reply += " Search limited. Narrow the title." if en else " 搜索范围有限，请缩小关键词范围。"
+    return {
+        "code": code,
+        "reply": reply,
+        "steps": turn.steps,
+        "turnId": turn.id,
+        "cards": [] if turn.chat.pending else list(turn.chat.cards.values()),
+        "usage": turn.usage,
+    }
+
+
+class Service:
+    def __init__(self, *, trace=None, planner=decide, transport=None):
+        self.trace = trace or Trace()
+        self.planner = planner
+        self.transport = transport
+        self.chats = {}
+
+    def session(self, owner, conversation):
+        now = monotonic()
+        stale = [k for k, c in self.chats.items() if not c.lock.locked() and now - c.used > 1800]
+        for key in stale:
+            del self.chats[key]
+        key = (owner, conversation)
+        if key not in self.chats:
+            if len(self.chats) >= 512:
+                raise BackendError(429, "BUSY")
+            self.chats[key] = Conversation()
+        return self.chats[key]
+
+    async def chat(self, token: str, conversation: str, message: str, language="zh") -> dict:
+        conversation = str(UUID(conversation))
+        if not 1 <= len(message.strip()) <= 500 or language not in ("zh", "en"):
+            raise ValueError("Invalid request")
+        async with (
+            asyncio.timeout(TURN_SECONDS),
+            httpx.AsyncClient(
+                base_url=backend_url(), transport=self.transport, timeout=6, trust_env=False
+            ) as http,
+        ):
+            api = Client(http, token)
+            user = await api.request("GET", "/me")
+            if user["role"] != "USER":
+                raise BackendError(403, "USER_REQUIRED")
+            chat = self.session(user["id"], conversation)
+            async with chat.lock:
+                chat.used = monotonic()
+                turn = Turn(chat, Tools(api, conversation), self.trace, self.planner)
+                try:
+                    with tracing_context(enabled=False):
+                        state = await turn.run(message)
+                except ValueError:
+                    state = {"code": "invalid"}
+                except BackendError:
+                    if not chat.pending:
+                        raise
+                    state = {"code": "unknown"}
+                return response(turn, state, language)
