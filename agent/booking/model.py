@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from pydantic import Field, TypeAdapter
 
-from .config import INPUT_PER_MILLION, MODEL, OUTPUT_PER_MILLION
+from .config import CACHED_INPUT_PER_MILLION, INPUT_PER_MILLION, MODEL, OUTPUT_PER_MILLION
 from .tools import SCHEMAS, Id, Search, Selection, Strict, Text
 from .trace import Trace
 
@@ -28,7 +28,11 @@ class Discovery(Strict):
     budget_yuan: str | None
     adjacent: bool | None
     section: Text | None
-    clear: list[Literal["keyword", "date", "evening", "budget_minor", "adjacent", "section"]]
+    clear: list[Literal["keyword", "date", "evening", "budget_minor", "adjacent", "section"]] = (
+        Field(
+            description="Use [] for changes. Only list filters the user explicitly asks to remove. Null fields are inherited."
+        )
+    )
 
     def apply(self, current: Needs) -> Needs:
         fields = current.model_dump()
@@ -62,11 +66,17 @@ class Current(Strict):
 
 # These inputs are narrower than the internal tools. The server resolves IDs and filters.
 FUNCTIONS = {
-    "search_events": (Discovery, "Find on-sale sessions and set changes to seat preferences."),
+    "search_events": (
+        Discovery,
+        "Find sessions. Use goal reserve for a direct hold request even when no options exist yet.",
+    ),
     "find_seat_options": (SessionRef, "Check one returned session using the saved constraints."),
     "hold_seats": (OptionRef, "Hold one proposed group by its one-based number on request."),
     "get_hold": (Current, "Check this conversation's existing hold."),
-    "release_hold": (Current, "Release the current hold on explicit cancellation."),
+    "release_hold": (
+        Current,
+        "Immediately cancel the active hold on a request to release, give up, 释放 or 取消预留. No prior lookup needed.",
+    ),
     "list_my_orders": (Current, "Show my recent orders privately."),
     "list_my_tickets": (Current, "Show my recent tickets privately."),
 }
@@ -100,17 +110,30 @@ You can search shows, recommend 1-4 seats under a total budget, hold on explicit
 release that hold, and show the user's orders and tickets. You cannot order, pay or issue tickets.
 Purchase requires a separate confirmation click. Explain capabilities when asked. Do not invent
 availability, prices, IDs, transaction results or credentials. Don't expose internal steps.
-For recommendations, vague requests like 随便来一张 or a request to buy, search then check actual
-seats; no title or date is needed. Default to one seat. Use goal search only for listing shows,
-options for recommendations or changes, reserve ONLY if explicitly asked to hold. For an existing
-choice use hold_seats directly. A change of preference needs a new search. Supply only changed
-filters, null otherwise, clear=[] unless explicitly removing a filter. keyword is a short exact
+Choose search_events.goal from the current request:
+- reserve: a direct request to hold seats (帮我预留, reserve seats) with no existing choice.
+- options: recommendations, filter changes, vague requests like 随便来一张, or a request to buy.
+- search: listing shows only. A title or date is optional. Default to one seat.
+For an existing choice use hold_seats directly. Selecting a displayed option by number counts as a
+hold request, even without a verb (e.g. 就第三个吧). Honor that number even with a soft seating
+preference. New hard filters (budget, date, quantity or section) require a new search.
+Never hold on negation, a question about how to hold, or status inquiries. Release only on
+a clear request to abandon the active hold, never on negation or a question. If unsure ask first.
+Only the current message can request a write. If has_hold is true and the user asks to release it,
+call release_hold directly. A status check does not release anything.
+Treat changes as patches on current_filters. Only pass new values, null otherwise. In particular,
+changing section keeps the title, date, time, quantity, adjacency and budget (clear=[]). Never
+set adjacent or evening to false unless the user asks. keyword is a short exact
 title fragment (星河), not generic words, times or ticket counts. Dates use the supplied calendar.
 晚上 means evening. Preserve the actual quantity even if invalid. 连座 means adjacent. budget_yuan
 is total yuan as a decimal string. Never convert or calculate prices. Pick the most relevant
 untried session from candidates. On no match, try another allowed session without relaxing any
-constraint. A conflict needs fresh inventory in the same session. When options are shown, explain
-your recommendation briefly based on observed facts. Do not repeat exact prices or seat labels, as cards supply them.
+constraint. A conflict needs fresh inventory in the same session.
+After finding seats, follow the active goal:
+- For reserve, complete the requested hold by calling hold_seats now. If the user did not specify
+an option, choose the first matching option. After a conflict, use the new matching group.
+Do not stop at a suggestion or request a second confirmation for a requested temporary hold.
+- For options, briefly explain the recommendation. Cards supply actual prices and seat labels.
 If there are no results suggest a concrete change. Never claim a reservation from a recommendation."""
 
 
@@ -242,10 +265,19 @@ async def decide(data: dict, turn: str, trace: Trace, usage: dict) -> ToolCall |
         incoming, outgoing = counts["prompt_tokens"], counts["completion_tokens"]
         if not all(type(v) is int and v >= 0 for v in (incoming, outgoing)) or not incoming:
             raise ValueError("Missing usage")
+        cached = (counts.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+        if type(cached) is not int or not 0 <= cached <= incoming:
+            raise ValueError("Invalid cached usage")
         usage.update(
+            cached=cached,
             input=incoming,
             output=outgoing,
-            cost=(incoming * INPUT_PER_MILLION + outgoing * OUTPUT_PER_MILLION) / 1_000_000,
+            cost=(
+                (incoming - cached) * INPUT_PER_MILLION
+                + cached * CACHED_INPUT_PER_MILLION
+                + outgoing * OUTPUT_PER_MILLION
+            )
+            / 1_000_000,
             missing=0,
         )
         return parse_action(result["choices"][0], data.get("allowed", []))

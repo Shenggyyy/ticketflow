@@ -11,7 +11,7 @@ from pydantic import Field
 
 from .client import BackendError
 from .service import Service
-from .tools import Strict
+from .tools import Reserve, Strict
 
 app = FastAPI(title="TicketFlow Booking")
 
@@ -22,10 +22,18 @@ async def get_service():
     return app.state.service
 
 
-class Chat(Strict):
+class ConversationRequest(Strict):
     conversationId: str
-    message: str = Field(min_length=1, max_length=500)
     language: Literal["zh", "en"] = "zh"
+
+
+class Chat(ConversationRequest):
+    message: str = Field(min_length=1, max_length=500)
+
+
+class HoldCard(ConversationRequest):
+    action: Literal["hold"]
+    optionId: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 async def stream_chat(service: Service, *args):
@@ -70,7 +78,7 @@ async def stream_chat(service: Service, *args):
 
 @app.post("/agent/chat")
 async def chat(
-    body: Chat,
+    body: Chat | HoldCard,
     response: Response,
     auth: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
     service: Annotated[Service, Depends(get_service)],
@@ -78,7 +86,8 @@ async def chat(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        args = (auth.credentials, str(UUID(body.conversationId)), body.message, body.language)
+        request = body.message if isinstance(body, Chat) else Reserve(option_id=body.optionId)
+        args = (auth.credentials, str(UUID(body.conversationId)), request, body.language)
         if "application/x-ndjson" in accept:
             return await stream_chat(service, *args)
         return await service.chat(*args)

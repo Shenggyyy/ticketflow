@@ -8,8 +8,9 @@ from contextlib import closing
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "runtime" / "booking.sqlite3"
-LIMIT_CENTS = 500
-CALL_CENTS = 2
+LIMIT_MILLS = 5000
+CALL_MILLS = 5
+LEGACY_MILLS = 20
 
 PRIVATE_FIELD = re.compile(
     r"auth|cookie|token|password|secret|credential|email|phone|displayname|user|owner|ticketcode"
@@ -47,6 +48,7 @@ class Trace:
             with closing(self._connect()) as db:
                 db.executescript("""
                     CREATE TABLE IF NOT EXISTS reservations (turn TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS request_charges (turn TEXT NOT NULL, mills INTEGER NOT NULL);
                     CREATE TABLE IF NOT EXISTS steps (
                         id INTEGER PRIMARY KEY, turn TEXT, name TEXT, args TEXT, result TEXT,
                         ms INTEGER, input INTEGER, output INTEGER, cost REAL
@@ -59,14 +61,25 @@ class Trace:
         db.row_factory = sqlite3.Row
         return db
 
+    @staticmethod
+    def _budget(db):
+        # Keep existing reservations at their original price, including lost responses.
+        legacy = db.execute("SELECT count(*) FROM reservations").fetchone()[0]
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='request_charges'").fetchone():
+            return legacy, legacy * LEGACY_MILLS
+        calls, mills = db.execute(
+            "SELECT count(*), coalesce(sum(mills),0) FROM request_charges"
+        ).fetchone()
+        return legacy + calls, legacy * LEGACY_MILLS + mills
+
     def reserve(self, turn: str) -> None:
         # Serialize the check and insert across workers. A lost response still consumes a slot.
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            count = db.execute("SELECT count(*) FROM reservations").fetchone()[0]
-            if (count + 1) * CALL_CENTS > LIMIT_CENTS:
+            _, reserved = self._budget(db)
+            if reserved + CALL_MILLS > LIMIT_MILLS:
                 raise RuntimeError("Model budget exhausted")
-            db.execute("INSERT INTO reservations VALUES (?)", (_clean(turn),))
+            db.execute("INSERT INTO request_charges VALUES (?,?)", (_clean(turn), CALL_MILLS))
 
     def record(
         self, turn: str, name: str, args: dict, result: object, ms: int, usage: dict | None = None
@@ -108,15 +121,18 @@ class Trace:
     def summary(self) -> dict:
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            turns = db.execute("SELECT turn FROM reservations UNION SELECT turn FROM steps")
-            count = db.execute("SELECT count(*) FROM reservations").fetchone()[0]
+            count, reserved = self._budget(db)
+            query = "SELECT turn FROM reservations UNION SELECT turn FROM steps"
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='request_charges'").fetchone():
+                query += " UNION SELECT turn FROM request_charges"
+            turns = db.execute(query + " ORDER BY turn")
             inputs, outputs, cost, metered = db.execute(
                 "SELECT sum(input),sum(output),sum(cost),count(*) FROM steps "
                 "WHERE name='model' AND input > 0"
             ).fetchone()
             return {
                 "turns": [row[0] for row in turns],
-                "reserved_usd": count * CALL_CENTS / 100,
+                "reserved_usd": reserved / 1000,
                 "calls": count,
                 "missing": max(0, count - metered),
                 "estimated_usd": round(cost or 0, 10),

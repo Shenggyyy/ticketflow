@@ -51,12 +51,13 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
     } finally { lock.current = false; request.current = null; setPending(null); setStep(null); }
   }
 
-  function send(message: string, fromInput = false) {
+  function send(message: string, fromInput = false, optionId?: string) {
     if (!message) return;
     void run('assistantPending', async () => {
       request.current = new AbortController();
+      const payload = optionId === undefined ? { message } : { action: 'hold' as const, optionId };
       const result = readReply(await api.chat(actor,
-        { conversationId, message, language: language === 'en' ? 'en' : 'zh' },
+        { conversationId, language: language === 'en' ? 'en' : 'zh', ...payload },
         name => setStep(Object.hasOwn(tools, name) ? tools[name] : null),
         request.current.signal,
       ));
@@ -115,7 +116,7 @@ export function BookingAssistant({ api, actor, now, onPaid }: {
           <p><Icon name="calendar"/>{sessionTime(card.startTime, card.timezone)}</p>
           <p><Icon name="seat"/>{card.labels.join(' · ')}</p>
           <div className="assistant-total">{t('total')}<strong>{money(card.totalAmountMinor, card.currency)}</strong></div>
-          {!hold ? <button disabled={!!pending} onClick={() => send(t('assistantChoose', { number }))}>{t('assistantChoose', { number })}</button>
+          {!hold ? <button disabled={!!pending} onClick={() => send(t('assistantChoose', { number }), false, card.optionId)}>{t('assistantHoldCard')}</button>
             : hold.status !== 'ACTIVE' ? <p>{status(hold.status)}</p>
             : seconds === 0 ? <p>{t('bookingExpired')}</p> : <>
               <div className="assistant-remaining">

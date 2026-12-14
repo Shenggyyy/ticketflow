@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -43,7 +44,7 @@ def test_replay_is_ordered_private_and_read_only(tmp_path, monkeypatch, capsys):
     trace.main()
     assert json.loads(capsys.readouterr().out) == {
         "turns": ["one", "two"],
-        "reserved_usd": 0.02,
+        "reserved_usd": 0.005,
         "calls": 1,
         "missing": 0,
         "estimated_usd": 0.000125,
@@ -76,9 +77,13 @@ def test_sensitive_values_never_reach_sqlite(tmp_path):
 def test_reservations_serialize_across_connections_and_survive_restart(tmp_path):
     path = tmp_path / "test.db"
     ledger = Trace(path)
-    for _ in range(249):
-        ledger.reserve("earlier")
+    # Existing records must not be retroactively discounted after an upgrade.
+    with sqlite3.connect(path) as db:
+        db.executemany("INSERT INTO reservations VALUES (?)", [("legacy",)] * 249)
     assert ledger.summary()["reserved_usd"] == 4.98
+    for _ in range(3):
+        ledger.reserve("earlier")
+    assert ledger.summary()["reserved_usd"] == 4.995
 
     def attempt(index):
         try:

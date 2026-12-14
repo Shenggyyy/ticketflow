@@ -15,7 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from .client import BackendError
 from .config import MAX_DECISIONS
 from .model import Needs, ToolCall, context, decide
-from .tools import Search, Selection, Tools
+from .tools import Reserve, Search, Selection, Tools
 from .trace import Trace
 
 
@@ -23,12 +23,27 @@ from .trace import Trace
 class Conversation:
     needs: Needs = field(default_factory=Needs)
     cards: dict[str, dict] = field(default_factory=dict)
+    card_needs: Needs | None = None
     sessions: dict[str, dict] = field(default_factory=dict)
     history: deque[dict] = field(default_factory=lambda: deque(maxlen=6))
     pending: str | None = None
     original: bytes | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     used: float = field(default_factory=monotonic)
+
+    def matches(self, option_id: str) -> bool:
+        card = self.cards.get(option_id)
+        return bool(
+            card
+            and self.card_needs == self.needs
+            and card["optionId"] == option_id
+            and card["sessionId"] in self.sessions
+            and len(card["seatIds"]) == self.needs.quantity
+            and (
+                self.needs.budget_minor is None
+                or int(card["totalAmountMinor"]) <= self.needs.budget_minor
+            )
+        )
 
     @property
     def active(self):
@@ -67,44 +82,6 @@ def check_snapshot(hold, card):
         valid = False
     if not valid:
         raise BackendError(502, "INVALID_RESPONSE")
-
-
-def can_hold(text: str) -> bool:
-    # Only an explicit request in this turn grants a write. Catalog data cannot grant it.
-    if re.search(
-        r"不要|不想|不必|不用|别|取消|放弃|如何|怎么|能否|状态|过期|查询|截止|吗|是否|[?？]"
-        r"|\b(?:don['’]t|not|never|cancel|how|status|expire|if|without)\b",
-        text,
-    ):
-        return False
-    return bool(
-        re.match(
-            r"^(?:(?:请|麻烦|帮我|给我|为我|先|直接|现在|就)\s*)*(?:预留|锁座|留票|帮我留)"
-            r"|^(?:please\s+)?(?:hold|reserve)\b",
-            text,
-        )
-    )
-
-
-def can_release(text: str) -> bool:
-    return bool(
-        re.fullmatch(
-            r"(?:不要了[，,。 ]*)?(?:请|麻烦)?(?:帮我|给我)?(?:取消|释放|放弃)"
-            r"(?:我(?:刚才)?的?|当前的?|这次的?)?(?:预留(?:的座位)?|座位)"
-            r"|放弃|不要了|(?:please\s+)?(?:release|cancel)\s+(?:(?:my|the)\s+)?(?:hold|reservation)",
-            text,
-        )
-    )
-
-
-def refers_to_selection(text):
-    return bool(
-        re.fullmatch(
-            r"(?:请|麻烦)?(?:帮我|给我|为我)?(?:直接|先|就)?(?:预留|锁座|留票)(?:这(?:个|张|组|些)(?:票|座位|方案)?|它|吧)?"
-            r"|(?:please\s+)?(?:hold|reserve)(?: (?:it|this|these|them|the seats))?",
-            text,
-        )
-    )
 
 
 def option_number(text):
@@ -179,6 +156,7 @@ class Turn:
             candidates=self.candidates,
             options=[] if self.messages else public_options(self.chat.cards),
             outcome=self.fallback if self.steps else None,
+            goal=self.goal if self.steps else None,
         )
         started = monotonic()
         result = {"error": "MODEL_FAILURE"}
@@ -207,41 +185,41 @@ class Turn:
         chat = self.chat
         text = self.message.strip().casefold().rstrip("。.！!？?")
         self.single = text in {"随便来一张", "随便给我一张", "suggest one ticket", "any ticket"}
-        self.may_hold = can_hold(self.message.strip().casefold())
         self.required = False
         if chat.pending:
             # Only an exact replay or an explicit retry may repeat the uncertain write.
             if self.fingerprint == chat.original or text in {"重试预留", "retry hold"}:
-                self.goal = "reserve"
-                self.may_hold = True
-                return call("hold_seats", option_id=chat.pending)
+                self.direct = chat.original is None
+                return self.hold(chat.pending)
             return finish("unknown")
         if text in {"你能干什么", "你能做什么", "你会什么", "what can you do", "help", "帮助"}:
             if chat.active:
                 self.fallback = "help"
                 return call("get_hold", hold_id=chat.active["id"])
             return finish("help")
-        if can_release(self.message.strip().casefold().rstrip("。.！!")):
-            if not chat.active:
-                return finish("no_hold")
-            self.allowed = ["release_hold"]
-            self.required = True
-        elif chat.active and self.single:
+        if chat.active and self.single:
             return call("get_hold", hold_id=chat.active["id"])
-        elif chat.active:
-            self.allowed = ["get_hold", "list_my_orders", "list_my_tickets"]
-            self.required = True
+        if chat.active:
+            self.allowed = ["get_hold", "release_hold", "list_my_orders", "list_my_tickets"]
         elif self.single:
             self.allowed = ["search_events"]
             self.required = True
         else:
             self.allowed = ["search_events", "list_my_orders", "list_my_tickets", "get_hold"]
-            # An option refers to a previous proposal. A fresh request needs a new search.
-            if self.may_hold and (
-                option_number(text) is not None or (chat.cards and refers_to_selection(text))
-            ):
+            if chat.cards and chat.card_needs == chat.needs:
                 self.allowed.append("hold_seats")
         return None
+
+    def hold(self, option_id):
+        chat = self.chat
+        if chat.pending and chat.pending != option_id:
+            return finish("unknown")
+        if not chat.matches(option_id):
+            return finish("stale")
+        if chat.active:
+            return call("get_hold", hold_id=chat.active["id"])
+        self.goal = "reserve"
+        return call("hold_seats", option_id=option_id)
 
     def resolve(self, action: ToolCall):
         """Map public function arguments onto trusted state before calling a tool."""
@@ -254,12 +232,9 @@ class Turn:
             if self.single:
                 updated = Needs(quantity=1, budget_minor=chat.needs.budget_minor)
                 self.goal = "options"
-            elif (args.goal == "reserve" and not self.may_hold) or (
-                args.goal == "search"
-                and any(
-                    value is not None
-                    for value in (args.quantity, args.budget_yuan, args.adjacent, args.section)
-                )
+            elif args.goal == "search" and any(
+                value is not None
+                for value in (args.quantity, args.budget_yuan, args.adjacent, args.section)
             ):
                 self.goal = "options"
             chat.needs = updated
@@ -275,8 +250,6 @@ class Turn:
                 **chat.needs.model_dump(include=set(Selection.model_fields)),
             )
         if name == "hold_seats":
-            if not self.may_hold or chat.active or chat.pending:
-                raise ValueError("No hold permission")
             if args.option > len(chat.cards):
                 return finish("clarify")
             requested = option_number(self.message)
@@ -286,8 +259,7 @@ class Turn:
                 and (self.steps or requested != args.option)
             ):
                 return finish("clarify")
-            self.goal = "reserve"
-            return call(name, option_id=list(chat.cards)[args.option - 1])
+            return self.hold(list(chat.cards)[args.option - 1])
         if name in ("get_hold", "release_hold"):
             if not chat.active:
                 return finish("no_hold")
@@ -312,6 +284,7 @@ class Turn:
                 self.required = self.goal != "search"
         elif name == "find_seat_options":
             chat.cards = self.tools.cards.copy()
+            chat.card_needs = chat.needs.model_copy() if chat.cards else None
             if self.single and chat.cards:
                 chat.cards = dict(list(chat.cards.items())[:1])
             observation = {
@@ -322,7 +295,6 @@ class Turn:
                 self.fallback = "options"
                 if self.goal == "reserve":
                     self.allowed = ["hold_seats"]
-                    self.required = True
             elif self.replans:
                 return finish("conflict")
             else:
@@ -336,6 +308,8 @@ class Turn:
             card = chat.cards[state["args"]["option_id"]]
             self.tools.excluded.update(card["seatIds"])
             chat.cards.clear()
+            if self.direct:
+                return finish("stale")
             if self.replans >= 2 or state["count"] + 2 > MAX_DECISIONS:
                 return finish("conflict")
             self.replans += 1
@@ -348,7 +322,14 @@ class Turn:
             self.refresh_hold(result)
             if self.fallback == "help":
                 return finish("help")
-            return finish("hold" if chat.active else "inactive")
+            if not chat.active:
+                return finish("inactive")
+            if self.direct or self.single:
+                return finish("hold")
+            # A lookup can precede a release. Only the status goes back to the model.
+            self.fallback = "hold"
+            self.allowed = ["release_hold"]
+            observation = {"status": "ACTIVE"}
         elif name == "release_hold":
             chat.cards.clear()
             return finish("released")
@@ -424,17 +405,19 @@ class Turn:
             )
         return finish(self.fallback)
 
-    async def run(self, message: str, language="zh") -> State:
-        self.message = message
+    async def run(self, message: str | Reserve, language="zh") -> State:
+        self.direct = isinstance(message, Reserve)
+        self.message = "" if self.direct else message
         self.language = language
-        self.fingerprint = sha256(message.encode()).digest()
+        self.single = False
+        self.fingerprint = sha256(message.encode()).digest() if not self.direct else None
         self.action = None
         self.local = False
 
         async def route(state: State):
             count = state["count"]
             if count == 0:
-                step = self.prepare()
+                step = self.hold(message.option_id) if self.direct else self.prepare()
                 if step:
                     return {**step, "count": 1}
             else:

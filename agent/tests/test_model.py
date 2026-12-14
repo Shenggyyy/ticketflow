@@ -48,7 +48,7 @@ async def test_bounded_request_and_metered_usage_before_parsing(monkeypatch, tmp
     usage = {}
 
     async def respond(self, url, *, content, headers):
-        assert trace.summary()["reserved_usd"] == 0.02
+        assert trace.summary()["reserved_usd"] == 0.005
         assert not self.follow_redirects
         assert len(content) <= 16000 and credential.encode() not in content
         assert headers["Authorization"].endswith(credential)
@@ -62,7 +62,11 @@ async def test_bounded_request_and_metered_usage_before_parsing(monkeypatch, tmp
         return httpx.Response(
             200,
             json={
-                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 10,
+                    "prompt_tokens_details": {"cached_tokens": 40},
+                },
                 "choices": [{"message": {"content": '{"action":"pay"}'}}],
             },
         )
@@ -70,7 +74,14 @@ async def test_bounded_request_and_metered_usage_before_parsing(monkeypatch, tmp
     monkeypatch.setattr(httpx.AsyncClient, "post", respond)
     with pytest.raises(ValueError):
         await decide(data, "one", trace, usage)
-    assert usage == {"calls": 1, "missing": 0, "input": 100, "output": 10, "cost": 0.00012}
+    assert usage == {
+        "calls": 1,
+        "missing": 0,
+        "input": 100,
+        "cached": 40,
+        "output": 10,
+        "cost": 0.000093,
+    }
 
 
 async def test_missing_credentials_never_reserve_budget(monkeypatch, tmp_path):

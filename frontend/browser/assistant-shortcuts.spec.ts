@@ -18,13 +18,21 @@ test('assistant shortcuts share a conversation and offer a seat without reservin
   const release = Promise.withResolvers<void>();
   const help = '我可以帮你找票。\n' + '告诉我日期、预算、张数和座位偏好。\n'.repeat(24) + 'A'.repeat(120);
   const option = {
-    optionId: 'one', sessionId: '4', eventName: 'Starlight', startTime: '2099-01-01T11:30:00Z',
+    optionId: randomUUID().replaceAll('-', ''), sessionId: '4', eventName: 'Starlight', startTime: '2099-01-01T11:30:00Z',
     timezone: 'Asia/Shanghai', seatIds: ['7'], labels: ['A1'], totalAmountMinor: '12000', currency: 'CNY', hold: null,
   };
   await page.route('**/agent/chat', async route => {
     const request = route.request();
     expect(request.method()).toBe('POST');
     const body = request.postDataJSON();
+    if (body.action === 'hold') {
+      expect(body).toEqual({ action: 'hold', optionId: option.optionId,
+        conversationId: messages[0].conversationId, language: 'zh' });
+      const hold = { id: '8', sessionId: option.sessionId, status: 'ACTIVE',
+        serverTime: new Date().toISOString(), expiresAt: new Date(Date.now() + 600000).toISOString(),
+        items: [{ sessionSeatId: '7', unitAmountMinor: '12000', currency: 'CNY' }] };
+      return route.fulfill({ json: { reply: '已预留', steps: ['hold_seats'], cards: [{ ...option, hold }] } });
+    }
     expect(Object.keys(body).sort()).toEqual(['conversationId', 'language', 'message']);
     messages.push(body);
     if (messages.length === 1) await release.promise;
@@ -58,17 +66,20 @@ test('assistant shortcuts share a conversation and offer a seat without reservin
   })).toBeTruthy();
   expect(await log.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy();
   await action('随便来一张').click();
-  await expect(action('预留第 1 个方案')).toBeVisible();
+  await expect(action('预留此方案')).toBeVisible();
   await expect(assistant.getByRole('list')).toContainText('筛选座位');
   await expect(assistant.locator('article')).toContainText('CNY 120.00');
   await expect(action('确认购买')).toHaveCount(0);
+  await action('预留此方案').click();
+  await expect(action('确认购买')).toBeVisible();
+  await expect(action('放弃')).toBeVisible();
   await expect(draft).toHaveValue('周六晚上');
 
   await page.getByRole('button', { name: 'English', exact: true }).click();
   await action('What can you do?').click();
   await expect(assistant.locator('article')).toHaveCount(0);
   await action('Suggest one ticket').click();
-  await expect(action('Hold option 1')).toBeVisible();
+  await expect(action('Hold this option')).toBeVisible();
   await expect(action('Confirm purchase')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await draft.press('Enter');

@@ -87,14 +87,14 @@ async def test_reports_partial_usage_and_ignores_other_workers(runner, monkeypat
     assert report["model_calls"] == 6
     assert report["missing_usage_calls"] == 1
     assert (report["input_tokens"], report["output_tokens"]) == (210, 45)
-    assert report["reserved_usd"] == 0.12
+    assert report["reserved_usd"] == 0.03
     assert report["estimated_usd"] == 0.0016
     assert report["unconfirmed_orders"] == 0
 
 
 async def test_preflight_checks_entire_next_scenario_before_starting(runner, monkeypatch):
     monkeypatch.setattr(evaluate, "CASES", {"one": [HELP], "pair": [HELP, HELP]})
-    monkeypatch.setattr(evaluate, "LIMIT_CENTS", 2 * evaluate.MAX_DECISIONS * evaluate.CALL_CENTS)
+    monkeypatch.setattr(evaluate, "LIMIT_MILLS", 2 * evaluate.MAX_DECISIONS * evaluate.CALL_MILLS)
     runner.trace.reserve("prior")
     runner.service.chat.return_value = {
         "code": "help",
@@ -110,7 +110,7 @@ async def test_preflight_checks_entire_next_scenario_before_starting(runner, mon
 
 
 async def test_exhausted_budget_stops_before_registration(runner, monkeypatch):
-    monkeypatch.setattr(evaluate, "LIMIT_CENTS", evaluate.MAX_DECISIONS * evaluate.CALL_CENTS)
+    monkeypatch.setattr(evaluate, "LIMIT_MILLS", evaluate.MAX_DECISIONS * evaluate.CALL_MILLS)
     runner.trace.reserve("prior")
     with pytest.raises(evaluate.Failure, match="insufficient budget"):
         await runner.run()

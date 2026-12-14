@@ -13,7 +13,7 @@ from .client import BackendError, Client
 from .config import TURN_SECONDS, backend_url
 from .flow import Conversation, Turn
 from .model import decide
-from .tools import Tools
+from .tools import Reserve, Tools
 from .trace import PRIVATE_TEXT, Trace
 
 MESSAGES = {
@@ -37,6 +37,7 @@ MESSAGES = {
         "Those seats were taken. No replacement was held. Search again.",
     ),
     "released": ("已取消预留，座位已释放。", "Hold cancelled and seats released."),
+    "stale": ("该方案已失效，请重新查询座位。", "This option is no longer valid. Search again."),
     "no_hold": ("本次对话没有可用的预留。", "This conversation has no active hold."),
     "options": (
         "以下方案符合条件。可以选一个预留，或继续修改条件。",
@@ -164,10 +165,13 @@ class Service:
         return self.chats[key]
 
     async def chat(
-        self, token: str, conversation: str, message: str, language="zh", *, progress=None
+        self, token: str, conversation: str, message: str | Reserve, language="zh", *, progress=None
     ) -> dict:
         conversation = str(UUID(conversation))
-        if not 1 <= len(message.strip()) <= 500 or language not in ("zh", "en"):
+        if (isinstance(message, str) and not 1 <= len(message.strip()) <= 500) or language not in (
+            "zh",
+            "en",
+        ):
             raise ValueError("Invalid request")
         async with (
             asyncio.timeout(TURN_SECONDS),
@@ -185,7 +189,7 @@ class Service:
                 turn = Turn(chat, Tools(api, conversation), self.trace, self.planner, progress)
                 try:
                     with tracing_context(enabled=False):
-                        if PRIVATE_TEXT.search(message):
+                        if isinstance(message, str) and PRIVATE_TEXT.search(message):
                             state = {"code": "private"}
                         else:
                             state = await turn.run(message, language)
@@ -196,14 +200,19 @@ class Service:
                         raise
                     state = {"code": "unknown"}
                 payload = response(turn, state, language)
-                if state["code"] in {
-                    "help",
-                    "reply",
-                    "options",
-                    "sessions",
-                    "no_seats",
-                    "no_sessions",
-                } and not PRIVATE_TEXT.search(payload["reply"]):
+                if (
+                    isinstance(message, str)
+                    and state["code"]
+                    in {
+                        "help",
+                        "reply",
+                        "options",
+                        "sessions",
+                        "no_seats",
+                        "no_sessions",
+                    }
+                    and not PRIVATE_TEXT.search(payload["reply"])
+                ):
                     chat.history.append(
                         {"user": message[:160], "assistant": payload["reply"][:200]}
                     )

@@ -16,7 +16,7 @@ import httpx
 from booking.client import BackendError
 from booking.config import MAX_DECISIONS, backend_url
 from booking.service import Service
-from booking.trace import CALL_CENTS, LIMIT_CENTS, Trace
+from booking.trace import CALL_MILLS, LIMIT_MILLS, Trace
 
 
 @dataclass(frozen=True)
@@ -200,6 +200,12 @@ class EvaluationTrace(Trace):
 
     calls = 0
     last_turn = None
+    cached = 0
+
+    def record(self, turn, name, args, result, ms, usage=None):
+        if name == "model" and usage:
+            self.cached += usage.get("cached", 0)
+        super().record(turn, name, args, result, ms, usage)
 
     def reserve(self, turn):
         super().reserve(turn)
@@ -215,7 +221,7 @@ class EvaluationTrace(Trace):
         return usage, len(rows) - len(models)
 
     def remaining(self):
-        return LIMIT_CENTS // CALL_CENTS - self.summary()["calls"]
+        return (LIMIT_MILLS - round(self.summary()["reserved_usd"] * 1000)) // CALL_MILLS
 
 
 class Evaluation:
@@ -338,8 +344,8 @@ class Evaluation:
         worst = planned * MAX_DECISIONS
         remaining = self.trace.remaining()
         print(
-            f"{planned} turns, up to {worst} requests (USD {worst * CALL_CENTS / 100:.2f}). "
-            f"Ledger remaining: {remaining} requests (USD {remaining * CALL_CENTS / 100:.2f}). "
+            f"{planned} turns, up to {worst} requests (USD {worst * CALL_MILLS / 1000:.2f}). "
+            f"Ledger remaining: {remaining} requests (USD {remaining * CALL_MILLS / 1000:.3f}). "
             "Each scenario requires room for all its decisions.",
             file=sys.stderr,
             flush=True,
@@ -385,10 +391,11 @@ class Evaluation:
             "mean_tool_calls": self.tool_calls / n if n else None,
             "mean_chat_ms": round(self.elapsed * 1000 / n, 1) if n else None,
             "input_tokens": self.inputs,
+            "cached_input_tokens": self.trace.cached,
             "output_tokens": self.outputs,
             "mean_tokens": (self.inputs + self.outputs) / n if n else None,
-            "estimated_usd": round(self.cost, 8),
-            "reserved_usd": self.model_calls * CALL_CENTS / 100,
+            "estimated_usd": round(self.cost, 10),
+            "reserved_usd": self.model_calls * CALL_MILLS / 1000,
             "mean_usd": round(self.cost / n, 8) if n else None,
             "failures": failures,
         }

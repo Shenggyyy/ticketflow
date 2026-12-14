@@ -45,10 +45,12 @@ class Demo:
         self.contexts.append(deepcopy(data))
         usage.update(input=10, output=3, cost=0.000021, calls=1, missing=0)
         allowed = data["allowed"]
-        if not allowed:
+        if not allowed or data["outcome"] == "hold":
             return "已查询符合条件的座位。"
         if not data["messages"]:
             first = self.decisions[data["message"]]
+            if first.name == "release_hold" and not data["has_hold"]:
+                return ToolCall(id="call_1", name="get_hold", arguments={})
             if (
                 first.name == "search_events"
                 and "search_events" not in allowed
@@ -202,7 +204,7 @@ async def test_bad_filters_do_not_reach_inventory(demo, message, changes):
 async def test_conversation_is_scoped_to_verified_actor_and_rejects_admin(demo):
     await demo.send("查两张票", quantity=2)
     demo.user = "2"
-    assert (await demo.send("帮我预留第1个方案", "reserve", option=1))["code"] == "clarify"
+    assert (await demo.send("帮我预留第1个方案", "reserve", option=1))["code"] == "invalid"
     assert not demo.writes
     assert not demo.contexts[-1]["history"]
     calls = len(demo.contexts)
@@ -256,6 +258,7 @@ async def test_replan_only_with_disjoint_seats_and_stop_after_two_replans(demo, 
     )
     attempts = min(conflicts + 1, 3)
     assert len(demo.writes) == attempts
+    assert all(c["goal"] == "reserve" for c in demo.contexts[1:])
     assert reply["steps"] == ["search_events"] + ["find_seat_options", "hold_seats"] * attempts
     assert len({w.headers["Idempotency-Key"] for w in demo.writes}) == attempts
     seats = [seat for w in demo.writes for seat in json.loads(w.content)["seatIds"]]

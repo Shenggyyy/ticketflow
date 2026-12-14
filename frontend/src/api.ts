@@ -99,7 +99,8 @@ export class ApiClient {
     return headers;
   }
   async chat(
-    actor: string, body: { conversationId: string; message: string; language: 'en' | 'zh' },
+    actor: string, body: { conversationId: string; language: 'en' | 'zh' } &
+      ({ message: string } | { action: 'hold'; optionId: string }),
     onStep?: (step: string) => void, signal?: AbortSignal, retry = true,
   ): Promise<unknown> {
     this.requireUser(actor);
