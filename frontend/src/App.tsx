@@ -4,11 +4,14 @@ import { holdOperation, remainingSeconds } from './format.ts';
 import { useI18n } from './i18n-react.tsx';
 import { errorText, type ErrorInfo, type TranslationKey } from './i18n.ts';
 import type { Account, Attempt, Event, Hold, Order, Seat, Session, Ticket, TicketDetail } from './types.ts';
-import { loadPreviews, type EventPreview } from './catalog.ts';
+import { loadPreviews, sortEvents, sortSessions, type EventPreview } from './catalog.ts';
 import { CredentialPanel, Empty, Icon, Poster, Steps } from './ui.tsx';
+import { SessionOption } from './SessionOption.tsx';
+import { demoVenue } from './demo-copy.ts';
 import './style.css';
 import { AdminWorkspace } from './AdminWorkspace.tsx';
 import { ApiReference } from './ApiReference.tsx';
+import { BookingAssistant } from './BookingAssistant.tsx';
 
 const api = new ApiClient(import.meta.env.VITE_API_BASE_URL ?? '/api/v1');
 type Route = 'events' | 'orders' | 'tickets' | 'account' | 'admin' | 'api';
@@ -26,6 +29,7 @@ export default function App() {
   const [moreEvents, setMoreEvents] = useState(false), [morePrivate, setMorePrivate] = useState(false);
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('');
   const knownSeats = useRef(new Map<string, Seat>());
+  const backToEvents = useRef<HTMLButtonElement>(null);
   const ticketTrigger = useRef<HTMLButtonElement | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]), [session, setSession] = useState<Session | null>(null);
   const [seats, setSeats] = useState<Seat[]>([]), [selected, setSelected] = useState<string[]>([]);
@@ -73,6 +77,12 @@ export default function App() {
     void loadPreviews(events, path => api.get(path, false), (id, value) => setPreviews(current => ({ ...current, [id]: value })), () => alive);
     return () => { alive = false; };
   }, [events]);
+  useEffect(() => {
+    const back = backToEvents.current;
+    if (!back) return;
+    back.focus({ preventScroll: true });
+    if (back.getBoundingClientRect().top < 0) back.scrollIntoView({ block: 'start' });
+  }, [event?.id]);
   const seconds = hold ? remainingSeconds(hold.expiresAt, hold.serverTime, receivedAt, now) : 0;
   async function loadMore() {
     const target = route, actor = identity.current, next = (target === 'events' ? eventPage : privatePage) + 1;
@@ -84,11 +94,12 @@ export default function App() {
   }
   const activeHold = hold?.status === 'ACTIVE' && seconds > 0;
   async function pickEvent(chosen: Event) {
-    setEvent(chosen); setSession(null); setSeats([]); setSelected([]);
-    setSessions(await api.get<Session[]>(`/events/${chosen.id}/sessions`, false));
+    const available = await api.get<Session[]>(`/events/${chosen.id}/sessions`, false);
+    setEvent(chosen); setSessions(sortSessions(available, Date.now())); setSession(null); setSeats([]); setSelected([]);
   }
   async function pickSession(chosen: Session) {
-    setSession(chosen); setSelected([]); const value = await api.get<Seat[]>(`/sessions/${chosen.id}/seats`, false);
+    const value = await api.get<Seat[]>(`/sessions/${chosen.id}/seats`, false);
+    setSession(chosen); setSelected([]);
     value.forEach(seat => knownSeats.current.set(seat.id, seat)); setSeats(value);
   }
   async function reloadSeats() { if (session) setSeats(await api.get<Seat[]>(`/sessions/${session.id}/seats`, false)); }
@@ -147,12 +158,21 @@ export default function App() {
   const summaryOrder = summaryHold ? order : null;
   const bookingAmount = summaryOrder?.totalAmountMinor ?? summaryHold?.items.reduce((total, item) => total + BigInt(item.unitAmountMinor), 0n).toString() ?? selectionAmount;
   const bookingCurrency = summaryOrder?.currency ?? summaryHold?.items[0]?.currency ?? selectedSeats[0]?.currency ?? 'CNY';
-  const bookingSession = session?.id === hold?.sessionId ? session : Object.values(previews).flatMap(value => value.sessions).find(value => value.id === hold?.sessionId);
+  function deadline(expiresAt: string, sessionId: string) {
+    const match = session?.id === sessionId ? session : Object.values(previews).flatMap(value => value.sessions).find(value => value.id === sessionId);
+    return match ? sessionTime(expiresAt, match.timezone) : `${sessionTime(expiresAt, 'UTC')} · ${t('utcTime')}`;
+  }
   const bookingSeats = summaryHold ? summaryHold.items.map(item => {
     const seat = order?.items.find(value => value.sessionSeatId === item.sessionSeatId) ?? knownSeats.current.get(item.sessionSeatId);
     return { id: item.sessionSeatId, label: seat ? `${seat.sectionName} · ${seat.rowLabel}${seat.seatNumber}` : t('seatReference', { id: item.sessionSeatId }), amount: item.unitAmountMinor, currency: item.currency };
   }) : selectedSeats.map(seat => ({ id: seat.id, label: `${seat.sectionName} · ${seat.rowLabel}${seat.seatNumber}`, amount: seat.amountMinor, currency: seat.currency }));
-  const visibleEvents = events.filter(item => (!filter || item.category === filter) && `${eventCopy(item).name} ${item.name} ${category(item.category)}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const query = search.trim().toLocaleLowerCase();
+  const visibleEvents = sortEvents(events, previews, now).filter(item => {
+    if (filter && item.category !== filter) return false;
+    if (!query) return true;
+    const venues = previews[item.id]?.sessions.map(s => demoVenue(s.venueId, language, item)) ?? [];
+    return [eventCopy(item).name, item.name, category(item.category), ...venues].some(value => value.toLocaleLowerCase().includes(query));
+  });
   const closeTicket = () => { setDetail(null); setQr(null); };
 return <>
     <header className="topbar"><a className="brand" href="#events"><span className="brand-mark"><Icon name="ticket"/></span>TicketFlow<span className="brand-version">V1</span></a>
@@ -165,6 +185,10 @@ return <>
       <div className="demo-label"><span className="status-dot"/>{t('demo')}</div>
       {error && <div role="alert" className="message error"><Icon name="lock"/><span>{errorText(t, error)}</span><button onClick={() => setError(null)} aria-label={t('dismissError')}><Icon name="close"/></button></div>}
       {notice && <div role="status" className="message success"><Icon name="check"/><span>{t(notice)}</span></div>}
+      {user?.role === 'USER' && <div hidden={route !== 'events'}>
+        <BookingAssistant key={user.id} actor={user.id} api={api} now={now}
+          onPaid={() => { setNotice('paidNotice'); navigate('tickets'); }}/>
+      </div>}
       {route === 'admin' && (user?.role === 'ADMIN' ? <AdminWorkspace key={user.id} api={api} onPublished={() => { void api.get<Event[]>('/events', false).then(value => { setEvents(value); setEventPage(0); setMoreEvents(value.length === 20); }).catch(failure => setError(describeError(failure))); }}/> : <Empty title={t('adminAccess')}><a className="button primary" href="#account">{t('signIn')}</a></Empty>)}
       {route === 'api' && <ApiReference/>}
       {route === 'account' && <div className="account-layout"><aside className="account-art"><div className="account-art-top"><Icon name="ticket"/>TicketFlow</div><h2>{t('heroTitle')}</h2><p>{t('accountHint')}</p><div className="art-orbits" aria-hidden="true"><i/><i/><i/></div></aside>
@@ -185,27 +209,51 @@ return <>
             </form>}
         </section></div>}
       {route === 'events' && <>
-        {!event && !hold && <section className="hero"><div className="hero-copy"><p className="eyebrow"><span/>{t('heroEyebrow')}</p><h1>{t('heroTitle')}</h1><p>{t('heroDescription')}</p><a className="button primary" href="#catalog">{t('browseAction')}<Icon name="arrow"/></a></div><div className="hero-art" aria-hidden="true"><span className="art-circle"/><div className="hero-ticket"><div className="hero-ticket-band"><Icon name="ticket"/>TicketFlow</div><strong>{t('stubTitle')}</strong><span>{t('stubSeat')}</span><div className="decorative-barcode"/></div><i className="hero-spark">✦</i></div></section>}
+        {!event && !hold && <section className="hero">
+          <div className="hero-copy">
+            <p className="eyebrow"><span/>{t('heroEyebrow')}</p>
+            <h1>{t('heroTitle')}</h1>
+            <p>{t('heroDescription')}</p>
+            <a className="button primary" href="#catalog">{t('browseAction')}<Icon name="arrow"/></a>
+          </div>
+        </section>}
+        {event ? <button ref={backToEvents} className="text-button browse-back" disabled={busy || !!pendingHold} onClick={() => { setEvent(null); setSession(null); setSeats([]); setSelected([]); }}><Icon name="arrow"/>{t('backToEvents')}</button> :
         <section className="catalog" id="catalog">
-          <div className="section-heading"><div><p className="eyebrow">{t('calendar')}</p><h2>{t('exploreHeading')}</h2></div><span className="muted">{t('eventsShown', { count: event ? 1 : visibleEvents.length })}</span></div>
-          {!event && events.length > 0 && <div className="catalog-tools"><label className="search-field"><Icon name="search"/><input type="search" aria-label={t('searchEvents')} placeholder={t('searchPlaceholder')} value={search} onChange={e => setSearch(e.target.value)}/></label><div className="category-filters"><button aria-pressed={!filter} onClick={() => setFilter('')}>{t('allCategories')}</button>{[...new Set(events.map(item => item.category))].map(value => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{category(value)}</button>)}</div></div>}
-          {event && <button className="text-button browse-back" disabled={busy || !!pendingHold} onClick={() => { setEvent(null); setSession(null); setSeats([]); setSelected([]); }}>{t('allCategories')}<Icon name="arrow"/></button>}
+          <div className="section-heading"><h2>{t('exploreHeading')}</h2><span className="muted">{t('eventsShown', { count: visibleEvents.length })}</span></div>
+          {events.length > 0 && <div className="catalog-tools"><label className="search-field"><Icon name="search"/><input type="search" aria-label={t('searchEvents')} placeholder={t('searchPlaceholder')} value={search} onChange={e => setSearch(e.target.value)}/></label><div className="category-filters"><button aria-pressed={!filter} onClick={() => setFilter('')}>{t('allCategories')}</button>{[...new Set(events.map(item => item.category))].map(value => <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{category(value)}</button>)}</div></div>}
           {catalogLoading ? <Empty title={t('loadingEvents')} loading/> : events.length === 0 ? <Empty title={t('noEvents')} hint={t('noEventsHint')}/> :
-            !event && visibleEvents.length === 0 ? <Empty title={t('noMatches')} hint={t('noMatchesHint')}><button onClick={() => { setSearch(''); setFilter(''); }}>{t('clearFilters')}</button></Empty> :
-            <div className={'event-grid' + (event ? ' compact' : '')}>{(event ? [event] : visibleEvents).map(item => {
+            visibleEvents.length === 0 ? <Empty title={t('noMatches')} hint={t('noMatchesHint')}><button onClick={() => { setSearch(''); setFilter(''); }}>{t('clearFilters')}</button></Empty> :
+            <div className="event-grid">{visibleEvents.map(item => {
               const preview = previews[item.id], first = preview?.first;
-              return <button key={item.id} className={'event-card' + (event?.id === item.id ? ' is-active' : '')} disabled={busy || !!pendingHold} onClick={() => void run(() => pickEvent(item))}>
+              const closed = first && preview.sessions.every(s => Date.parse(s.salesEndTime) <= now);
+              const copy = eventCopy(item);
+              return <button key={item.id} className="event-card" disabled={busy || !!pendingHold} onClick={() => void run(() => pickEvent(item))}>
                 <Poster event={item} index={events.findIndex(value => value.id === item.id)}/>
-                <div className="event-copy"><h3>{eventCopy(item).name}</h3><p className="event-description">{eventCopy(item).description}</p>
-                  <div className="event-facts"><span title={t('firstSession')}><Icon name="calendar"/>{first ? sessionTime(first.startTime, first.timezone) : preview ? t('noSessions') : t('datePending')}</span>{first && <span><Icon name="pin"/>{t('venueReference', { id: first.venueId })}</span>}</div>
-                  <div className="event-bottom"><strong title={t('previewHint')}>{preview?.price ? t('priceFrom', { amount: money(preview.price.amount, preview.price.currency) }) : t('pricePending')}</strong><span>{t('chooseSession')}</span></div>
+                <div className="event-copy"><h3>{copy.name}</h3><p className="event-description">{copy.description}</p>
+                  <div className="event-facts"><span title={t('firstSession')}><Icon name="calendar"/>{first ? sessionTime(first.startTime, first.timezone) : preview ? t('noSessions') : t('datePending')}</span>{first && <span><Icon name="pin"/>{demoVenue(first.venueId, language, item)}</span>}</div>
+                  <div className="event-bottom"><strong title={t('previewHint')}>{preview?.price ? t('priceFrom', { amount: money(preview.price.amount, preview.price.currency) }) : t('pricePending')}</strong><span className={closed ? 'closed' : undefined}>{t(closed ? 'saleClosed' : 'chooseSession')}</span></div>
                 </div>
               </button>;
             })}</div>}
-        </section>
-        {(event || hold) && <><Steps step={summaryOrder?.status === 'PAID' ? 3 : summaryOrder ? 2 : summaryHold ? 1 : 0}/><div className="booking-workspace"><div className="booking-main">
-          {event && <section className="session-panel panel"><p className="eyebrow">{category(event.category)}</p><h2>{eventCopy(event).name}</h2><p className="muted">{eventCopy(event).description}</p><h3 className="subheading">{t('sessionDetails')}</h3><div className="session-list">{sessions.length === 0 && !busy && <p className="muted">{t('noSessions')}</p>}{sessions.map(item => <button key={item.id} disabled={busy || !!pendingHold} aria-pressed={session?.id === item.id} className={session?.id === item.id ? 'selected-session' : ''} onClick={() => void run(() => pickSession(item))}><Icon name="calendar"/><div><strong>{sessionTime(item.startTime, item.timezone)}</strong><span>{t('venueReference', { id: item.venueId })}</span><small>{t('salesWindow', { start: sessionTime(item.salesStartTime, item.timezone), end: sessionTime(item.salesEndTime, item.timezone) })}</small></div>{session?.id === item.id && <Icon name="check"/>}</button>)}</div></section>}
-          {session && <section className="panel seat-panel"><div className="section-heading"><div><p className="eyebrow">{t('chooseSeats')}</p><h2>{t('groupHeading')}</h2></div><button className="icon-text" disabled={busy} onClick={() => void run(reloadSeats)}><Icon name="refresh"/>{t('refreshSeats')}</button></div>
+        </section>}
+        {(event || hold) && <><Steps step={summaryOrder?.status === 'PAID' ? 3 : summaryOrder ? 2 : summaryHold ? 1 : 0}/><div className={'booking-workspace' + (!session && !summaryHold ? ' choosing-session' : '')}><div className="booking-main">
+          {event && <section className="session-panel panel">
+            <div className="session-header">
+              <Poster event={event} index={events.findIndex(value => value.id === event.id)}/>
+              <div>
+                <h2>{eventCopy(event).name}</h2>
+                <p className="muted">{eventCopy(event).description}</p>
+              </div>
+            </div>
+            <div className="session-heading"><h3>{t('sessionDetails')}</h3><span>{t('localTime')}</span></div>
+            <div className="session-list">
+              {sessions.length === 0 && <p className="muted">{t('noSessions')}</p>}
+              {sessions.map(item => <SessionOption key={item.id} item={item} venue={demoVenue(item.venueId, language, event)} now={now}
+                selected={session?.id === item.id} disabled={busy || !!pendingHold}
+                onPick={() => void run(() => pickSession(item))}/>)}
+            </div>
+          </section>}
+          {session && <section className="panel seat-panel"><div className="section-heading"><h2>{t('chooseSeats')}</h2><button className="icon-text" disabled={busy} onClick={() => void run(reloadSeats)}><Icon name="refresh"/>{t('refreshSeats')}</button></div>
             <div className="seat-legend"><span><i className="available"/>{t('available')}</span><span><i className="chosen"/>{t('selected')}</span><span><i className="held"/>{t('heldLegend')}</span><span><i className="sold"/>{t('soldLegend')}</span></div>
             <SeatMap seats={seats} selected={selected} disabled={busy || !!pendingHold || !!activeHold} toggle={id => setSelected(value => value.includes(id) ? value.filter(item => item !== id) : value.length < 4 ? [...value, id] : value)}/>
             <p className="map-guide"><Icon name="seat"/>{t('seatGuide')}</p>
@@ -213,14 +261,13 @@ return <>
         </div>
         <aside className="booking-sidebar">
           {(session || summaryHold) && <section className={'panel booking-summary' + (summaryHold ? ' checkout' : '')} aria-label={t(summaryHold ? 'booking' : 'selectionSummary')}>
-            <p className="eyebrow">{summaryHold ? t('bookingEyebrow', { id: summaryHold.sessionId }) : t('selectionSummary')}</p>
-            <h2>{summaryHold ? t(summaryOrder ? 'orderTitle' : 'holdTitle', { id: summaryOrder?.id ?? summaryHold.id }) : t('selectedSeats')}</h2>
+            {summaryHold && <p className="eyebrow">{t('bookingEyebrow', { id: summaryHold.sessionId })}</p>}
+            <h2>{summaryHold ? t(summaryOrder ? 'orderTitle' : 'holdTitle', { id: summaryOrder?.id ?? summaryHold.id }) : t('selectionSummary')}</h2>
             {summaryHold && <><span className={'badge status-' + (summaryOrder?.status ?? summaryHold.status).toLowerCase()}>{status(summaryOrder?.status ?? summaryHold.status)}</span>
-              {(summaryHold.status === 'ACTIVE') && <div className={'countdown-card' + (!activeHold ? ' expired' : '')}><div><Icon name="clock"/>{t('timeLeft')}</div><strong aria-label={t('countdown')}>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</strong><small>{t('deadline')}<br/>{sessionTime(summaryHold.expiresAt, bookingSession?.timezone ?? 'UTC')}</small></div>}
+              {(summaryHold.status === 'ACTIVE') && <div className={'countdown-card' + (!activeHold ? ' expired' : '')}><div><Icon name="clock"/>{t('timeLeft')}</div><strong aria-label={t('countdown')}>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</strong><small>{t('deadline')}<br/>{deadline(summaryHold.expiresAt, summaryHold.sessionId)}</small></div>}
             </>}
-            <div className="summary-seats">{bookingSeats.length ? <><h3 className="subheading">{t(summaryHold ? 'heldSeats' : 'selectedSeats')}</h3>{bookingSeats.map(item => <div className="summary-seat" key={item.id}><Icon name="seat"/><span>{item.label}<small>{money(item.amount, item.currency)}</small></span>{!summaryHold && <button className="icon-button" disabled={busy || !!pendingHold} aria-label={t('removeSeat', { seat: item.label })} onClick={() => setSelected(value => value.filter(id => id !== item.id))}><Icon name="close"/></button>}</div>)}</> : <p className="muted">{t('selectionHint')}</p>}</div>
+            <div className="summary-seats">{bookingSeats.length ? <><h3 className="subheading">{summaryHold ? t('heldSeats') : t('seatCount', { count: selected.length })}</h3>{bookingSeats.map(item => <div className="summary-seat" key={item.id}><Icon name="seat"/><span>{item.label}<small>{money(item.amount, item.currency)}</small></span>{!summaryHold && <button className="icon-button" disabled={busy || !!pendingHold} aria-label={t('removeSeat', { seat: item.label })} onClick={() => setSelected(value => value.filter(id => id !== item.id))}><Icon name="close"/></button>}</div>)}</> : <p className="muted">{t('selectionHint')}</p>}</div>
             <div className="summary-total"><span>{t('total')}</span><strong>{money(bookingAmount, bookingCurrency)}</strong></div>
-            <div className="seat-summary">{!summaryHold && <span>{t('selectedSummary', { count: selected.length, amount: money(selectionAmount) })}</span>}</div>
             <p className="summary-hint">{t(summaryHold ? 'countdownHint' : 'priceEstimate')}</p>
             {summaryHold && !activeHold && summaryHold.status === 'ACTIVE' && <p className="expired-note">{t('bookingExpired')}</p>}
             {summaryOrder?.status === 'PENDING_PAYMENT' && <p className="simulation-hint"><Icon name="lock"/>{t('simulationHint')}</p>}
@@ -241,7 +288,7 @@ return <>
       {['orders', 'tickets'].includes(route) && <><div className="section-heading page-heading"><div><p className="eyebrow">{t('yourTicketflow')}</p><h1>{t(route === 'orders' ? 'orders' : 'tickets')}</h1></div><Icon name="ticket"/></div>
         {!user ? <Empty title={t('signInBookings')}><button className="primary" onClick={() => navigate('account')}>{t('signIn')}</button></Empty> : privateLoading ? <Empty title={t('loadingBookings')} loading/> : route === 'orders' ?
           orders.length === 0 ? <Empty title={t('noOrders')}><button className="primary" onClick={() => navigate('events')}>{t('browseAction')}</button></Empty> :
-          <div className="list-grid">{orders.map(item => <article className="panel order-card" key={item.id}><div className="card-heading"><p className="eyebrow">{t('orderEyebrow', { id: item.id, sessionId: item.sessionId })}</p><span className={'badge status-' + item.status.toLowerCase()}>{status(item.status)}</span></div><h2>{money(item.totalAmountMinor, item.currency)}</h2><p className="muted">{t('orderSeats', { count: item.items.length })}</p><div className="order-seat-list">{item.items.map(seat => <span key={seat.id}><Icon name="seat"/>{seat.sectionName} · {seat.rowLabel}{seat.seatNumber}</span>)}</div>{item.status === 'PENDING_PAYMENT' && <p className="order-deadline"><Icon name="clock"/>{t('orderDeadline')}: {sessionTime(item.expiresAt, Object.values(previews).flatMap(value => value.sessions).find(value => value.id === item.sessionId)?.timezone ?? 'UTC')}</p>}<button className={item.status === 'PENDING_PAYMENT' ? 'primary' : ''} disabled={busy} onClick={() => void run(() => resume(item))}>{t(item.status === 'PENDING_PAYMENT' ? 'continueBooking' : 'viewBooking')}<Icon name="arrow"/></button></article>)}</div> :
+          <div className="list-grid">{orders.map(item => <article className="panel order-card" key={item.id}><div className="card-heading"><p className="eyebrow">{t('orderEyebrow', { id: item.id, sessionId: item.sessionId })}</p><span className={'badge status-' + item.status.toLowerCase()}>{status(item.status)}</span></div><h2>{money(item.totalAmountMinor, item.currency)}</h2><p className="muted">{t('orderSeats', { count: item.items.length })}</p><div className="order-seat-list">{item.items.map(seat => <span key={seat.id}><Icon name="seat"/>{seat.sectionName} · {seat.rowLabel}{seat.seatNumber}</span>)}</div>{item.status === 'PENDING_PAYMENT' && <p className="order-deadline"><Icon name="clock"/>{t('orderDeadline')}: {deadline(item.expiresAt, item.sessionId)}</p>}<button className={item.status === 'PENDING_PAYMENT' ? 'primary' : ''} disabled={busy} onClick={() => void run(() => resume(item))}>{t(item.status === 'PENDING_PAYMENT' ? 'continueBooking' : 'viewBooking')}<Icon name="arrow"/></button></article>)}</div> :
           tickets.length === 0 ? <Empty title={t('noTickets')}><button className="primary" onClick={() => navigate('events')}>{t('browseAction')}</button></Empty> :
           <div className="list-grid">{tickets.map(item => <article className="panel ticket-card" key={item.id}><div className="ticket-band"><Icon name="ticket"/><span>TicketFlow</span><span className={'badge status-' + item.status.toLowerCase()}>{status(item.status)}</span></div><div className="ticket-body"><p className="eyebrow">{t('ticketEyebrow', { id: item.id, status: status(item.status) })}</p><h2>{ticketEventName(item)}</h2><dl className="ticket-facts"><div><dt><Icon name="calendar"/>{t('ticketDate')}</dt><dd>{sessionTime(item.startTime, item.timezone)}</dd></div><div><dt><Icon name="pin"/>{t('ticketVenue')}</dt><dd>{item.venueName}</dd></div><div><dt><Icon name="seat"/>{t('ticketSeat')}</dt><dd>{item.sectionName} · {item.rowLabel}{item.seatNumber}</dd></div></dl><div className="ticket-bottom"><strong>{money(item.unitAmountMinor, item.currency)}</strong><button disabled={busy || item.status !== 'ISSUED'} onClick={e => { ticketTrigger.current = e.currentTarget; void run(() => showTicket(item)); }}>{t('showTicket')}<Icon name="arrow"/></button></div></div></article>)}</div>}
       </>}
@@ -258,16 +305,19 @@ function SeatMap({ seats, selected, disabled, toggle }: { seats: Seat[]; selecte
   const xs = seats.map(s => s.xCoordinate), ys = seats.map(s => s.yCoordinate);
   const minX = seats.length ? Math.min(...xs) : 0, maxX = seats.length ? Math.max(...xs) : 0;
   const minY = seats.length ? Math.min(...ys) : 0, maxY = seats.length ? Math.max(...ys) : 0;
-  const baseWidth = Math.max(620, maxX - minX + 100), baseHeight = Math.max(240, maxY - minY + 100);
+  const spanX = Math.max(maxX - minX, (new Set(xs).size - 1) * 54);
+  const spanY = Math.max(maxY - minY, (new Set(ys).size - 1) * 50, 40);
+  const centerX = (minX + maxX) / 2, centerY = (minY + maxY) / 2;
+  const scaleX = spanX * zoom / (maxX - minX || 1), scaleY = spanY * zoom / (maxY - minY || 1);
   const reset = () => { setZoom(1); ref.current?.scrollTo({ left: 0, top: 0 }); };
   return <div className="map-shell"><div className="stage"><span>{t('stage')}</span></div><div className="map-controls" role="group" aria-label={t('mapControls')}><button aria-label={t('zoomOut')} disabled={zoom <= 0.8} onClick={() => setZoom(value => Math.max(0.8, +(value - 0.2).toFixed(1)))}>−</button><span>{Math.round(zoom * 100)}%</span><button aria-label={t('zoomIn')} disabled={zoom >= 1.8} onClick={() => setZoom(value => Math.min(1.8, +(value + 0.2).toFixed(1)))}>+</button><button aria-label={t('resetMap')} onClick={reset}><Icon name="refresh"/></button></div>
-    <div className="map-viewport" ref={ref}><div className="seat-map" aria-label={t('seatMap')} style={{ width: baseWidth * zoom, height: baseHeight * zoom }}>
+    <div className="map-viewport" ref={ref}><div className="seat-map" aria-label={t('seatMap')} style={{ width: (spanX + 100) * zoom, height: (spanY + 100) * zoom }}>
       {seats.length === 0 && <p className="empty">{t('noSeats')}</p>}
       {seats.map(seat => <button key={seat.id} data-seat-id={seat.id}
         aria-label={`${seat.sectionName} ${seat.rowLabel}${seat.seatNumber} ${selected.includes(seat.id) ? t('selected') : status(seat.status)}`} aria-pressed={selected.includes(seat.id)}
         title={`${seat.sectionName} ${seat.rowLabel}${seat.seatNumber} · ${money(seat.amountMinor, seat.currency)}`}
         className={`seat ${seat.status.toLowerCase()} ${selected.includes(seat.id) ? 'chosen' : ''}`}
-        style={{ left: ((maxX === minX ? baseWidth / 2 : 50 + (baseWidth - 100) * (seat.xCoordinate - minX) / (maxX - minX)) * zoom), top: ((maxY === minY ? baseHeight / 2 : 50 + (baseHeight - 100) * (seat.yCoordinate - minY) / (maxY - minY)) * zoom) }}
+        style={{ left: `calc(50% + ${(seat.xCoordinate - centerX) * scaleX}px)`, top: `calc(50% + ${(seat.yCoordinate - centerY) * scaleY}px)` }}
         disabled={disabled || seat.status !== 'AVAILABLE' || selected.length === 4 && !selected.includes(seat.id)} onClick={() => toggle(seat.id)}
         onKeyDown={e => {
           const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];

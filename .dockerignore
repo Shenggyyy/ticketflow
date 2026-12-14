@@ -47,3 +47,13 @@ load-tests/raw-results
 /target/*
 !/target/ticketflow.jar
 **/*.env
+agent/
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.jsonl
+**/.venv
+**/__pycache__
+# Exclude hidden workspace directories from the Java runtime build.
+/.*/
+!/.env.example
