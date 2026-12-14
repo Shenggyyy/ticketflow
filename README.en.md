@@ -4,11 +4,38 @@
 
 [中文说明](README.md) · [Product specification](PROJECT_SPEC.md) · [Development roadmap](ROADMAP.md)
 
-## Status
+## V1 at a glance
 
-Implemented: M0 engineering bootstrap and M1 identity — normalized unique accounts, PBKDF2 password hashes, JWT access authentication, USER/ADMIN authorization, hashed refresh sessions with rotation/replay revocation, CSRF and explicit CORS policy.
+TicketFlow is a Java 21 / Spring Boot modular monolith with a bilingual React UI. Administrators publish priced sessions. Authenticated users hold 1–4 seats as a group, order at the server's snapshot price, retry simulated payment and view their own tickets. MySQL owns inventory and commits settlement and ticket issuance together. V1 uses Redis for connectivity and health checks only. Fair admission, distributed reservations and messaging remain planned. The [optional booking assistant](#optional-booking-assistant) runs separately against the V1 API.
 
-M2 adds administrator venue/section/physical-seat management and bounded, ordered layout reads. M3 adds events, UTC sessions, CNY pricing, authoritative inventory and atomic publication. M4 adds atomic holds, replay safety, owner cancellation and bounded expiry reconciliation. M5 adds snapshot-priced orders, replay-safe creation and unified hold/order expiration and cancellation. M6 adds explicitly enabled simulated payments and atomic settlement including minimal ticket entitlements. M7 adds protected ticket credentials, immutable display snapshots, owner-scoped ticket queries and QR images. M8 adds the React booking demo and a documented synthetic administrator API fixture. M9 adds classified errors, bounded entry budgets, correlated redacted JSON logs, real query-plan comparisons, full HTTP/database and failure/race tests, OpenAPI and architecture documentation. V1 (M0–M9) is implemented; V2/V3 (M10–M24) remain planned. `/actuator/health` exposes aggregate health only. No throughput, latency or production-readiness claim is made. The specification also describes planned extensions.
+### Try the booking flow
+
+From a clean checkout of `main`, use JDK 21, Docker Compose with Linux containers, PowerShell 7, Node 24.19.0 and pnpm 11.25.0. Run from the repository root. The [isolated demo](infra/verify-compose.ps1) generates synthetic credentials and data, runs Playwright on random local ports and removes its own containers and volumes on exit. No `.env` is needed.
+
+```powershell
+.\mvnw.cmd -B -ntp -DskipTests package
+Push-Location frontend
+pnpm install --frozen-lockfile
+pnpm exec playwright install chromium
+Pop-Location
+pwsh -File ./infra/verify-compose.ps1 -Demo
+```
+
+On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. For a hands-on demo, [start Compose](#running-and-testing) with a synthetic ADMIN, then follow the [web demo](#web-demo-and-synthetic-administration). Publish a session, sign in as a USER, hold two seats, create an order, simulate failure then success and open both tickets.
+
+### Verification evidence
+
+[Verified revision `37d41f8`](https://github.com/Shenggyyy/ticketflow/commit/37d41f8ad5aaf8eca587be0305be1fc7ee9308f7) on `main` · [Passing GitHub Actions run and logs](https://github.com/Shenggyyy/ticketflow/actions/runs/37110288215)
+
+| Check | Reproduce | Passed on this revision |
+|---|---|---|
+| Java | `.\mvnw.cmd -B -ntp -Pintegration verify` | 26 unit and 73 integration tests |
+| Frontend | `pnpm test` and `pnpm build` in `frontend/` | 22 tests and a production build |
+| Browser | Isolated demo above | 8 booking checks and 6 administration/catalog checks |
+
+[HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) released 100 distinct pre-authenticated users from one barrier to request the same available seat through MockMvc, Spring Security and real MySQL. With controlled time and no cancellation or expiry, **1 hold succeeded and 99 requests returned 409 `SEAT_UNAVAILABLE`**. No rate limits, timeouts or system errors occurred. The database contained one hold and one item, with zero sales or tickets. This checks correctness only. It provides no measurements of QPS, TCP throughput, latency percentiles or production capacity.
+
+[FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) replays a two-seat hold and order, simulates a failure and submits four concurrent confirmations with different keys. It checks for one successful settlement and two tickets owned by the buyer. See [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java) for conflicting requests, [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java) for stale expiry jobs and [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java) for payment versus cancellation or expiry.
 
 ## Product direction
 
@@ -61,16 +88,18 @@ With no active profile, `bootstrap` starts at `http://127.0.0.1:8080` without My
 For the full local infrastructure:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# For the hands-on demo set ADMIN_BOOTSTRAP_ENABLED=true and supply synthetic ADMIN_BOOTSTRAP_EMAIL and ADMIN_BOOTSTRAP_PASSWORD.
 # Fill DB_PASSWORD, MYSQL_ROOT_PASSWORD, REDIS_PASSWORD, JWT_KEY and TICKET_CREDENTIAL_KEY in .env.
 # Generate two independent keys locally (repeat for JWT_KEY and TICKET_CREDENTIAL_KEY): [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 .\mvnw.cmd -B -ntp package
 docker compose --env-file .env -f infra/compose.yml up --build -d --wait
 docker compose --env-file .env -f infra/compose.yml ps
-docker compose --env-file .env -f infra/compose.yml down
+# Stop the services after the demo
+# docker compose --env-file .env -f infra/compose.yml down
 ```
 
-On POSIX use `cp .env.example .env` and `bash ./mvnw` for the equivalent steps. Compose uses `.env` for interpolation; Maven/Spring do not automatically import that file into the host process. Host-based `local` runs require the same values exported as environment variables. Default host ports are 3306/6379/8080, all published on loopback; override them in `.env` if occupied. Containers use service names and their internal ports. `down` preserves the named data volumes.
+On POSIX use `test -e .env || cp .env.example .env` and `bash ./mvnw` for the equivalent steps. Compose uses `.env` for interpolation; Maven/Spring do not automatically import that file into the host process. Host-based `local` runs require the same values exported as environment variables. Default host ports are 3306/6379/8080, all published on loopback; override them in `.env` if occupied. Containers use service names and their internal ports. `down` preserves the named data volumes.
 
 | Profile | Behavior |
 |---|---|
@@ -89,7 +118,7 @@ pwsh -File ./infra/verify-compose.ps1
 
 This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
 
-GitHub Actions is configured for pushes to `main`, `feat/**` (including `feat/v1-core`), `codex/**`, pull requests and manual runs. Its Linux job executes the integration suite and Compose/image checks. A workflow file is not evidence of a successful remote CI run; inspect the actual Actions result after pushing.
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes to `main`, `feat/**` and `codex/**`, on pull requests and on manual dispatch. Check the run for each new commit before citing results.
 
 ## Web demo and synthetic administration
 
@@ -99,30 +128,65 @@ Sign in with your synthetic bootstrap ADMIN account and open **Manage events** (
 
 **Fill valid demo times** prepares a fresh open window for a new synthetic session; it never extends an existing session. Replace expired fixtures through normal creation, without database edits or deadline bypasses. `/#api` provides searchable, expandable OpenAPI operations, schemas and placeholder request examples, and sends no write requests. Lists load server pages in batches of 20; search filters loaded events. Administration includes a three-step walkthrough.
 
-`HundredUserRaceIT` sends 100 distinct pre-authenticated actors behind one start barrier to one available seat through the actual MockMvc authentication/filter/controller path and real MySQL. The controlled run produced **1 success, 99 inventory conflicts, zero rate-limit/timeout/system-error outcomes**, one hold/item, and no sold seat or ticket. Time is controlled with no cancellation/expiry. This complements group/settlement races; it is not a TCP, k6, throughput or P95/P99 benchmark. V2 M17 owns measured capacity and V1/V2 comparison.
-
 Install Node 24.19.0 and pnpm 11.25.0 (`npm install --global pnpm@11.25.0` if needed). From `frontend/` run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, then `pnpm dev`. Open `http://127.0.0.1:5173`. The Vite development proxy forwards `/api` to `http://127.0.0.1:8080`; copy `frontend/.env.example` to `frontend/.env` to configure the backend URL or public `VITE_API_BASE_URL`. Frontend environment values are public: never put keys or credentials there. A deployed frontend needs an explicit same-origin `/api` reverse proxy or an HTTPS API URL with an exact CORS origin; Vite's proxy is a development facility. Compose CORS can be set with `ALLOWED_ORIGINS`; a host Spring process uses `TICKETFLOW_SECURITY_ALLOWED_ORIGINS` directly.
 
 To create synthetic catalog data, enable the local administrator bootstrap and supply your own synthetic email/password in the root `.env`, then start Compose as above. Run `pwsh -File ./infra/demo-synthetic.ps1`; its credential prompt logs into the ADMIN API. It creates a venue, section, eight physical seats, event, session, CNY price tier and publishes atomically, returning only resource IDs. Running it again creates another independent fixture. It never promotes an existing USER. Do not run this fixture script against real data.
 
-Register a synthetic USER in the UI, choose a published session, select 1–4 seats, hold, create an order, simulate failure and retry success, then open My tickets. The header's 中文 / English switch defaults to Chinese, or a saved choice. It updates text, document language, session-zone dates and exact CNY amounts without reloading or clearing booking state. Only the language preference is persisted in `localStorage` under `ticketflow.language`; blocked storage still allows switching for the current page. Business names/descriptions retain their original text, except explicitly authored bilingual display copy for the recognized synthetic API demo fixture. This display copy does not change API values or stored snapshots. Free-form categories stay verbatim; the known MUSIC label is localized. API errors use translated safe code mappings and request IDs, without displaying backend exception messages. Translations and their React context live in `frontend/src/i18n.ts` and `i18n-react.tsx`, with no additional dependency.
+For a fuller catalog, run `pwsh -File ./infra/seed-catalog.ps1` from the repository root. Supply a local synthetic ADMIN account at the prompt or through the process variables `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD`. The script publishes ten shows through the local demo API with three rows of eight seats per session. It skips shows with open or upcoming sales. After all sales close, it can add a new session to the same event. The [show list](frontend/src/catalog-shows.json) specifies prices, venues and dates relative to the day of publication.
 
-The light ticketing interface uses a purple brand color, system fonts and original CSS/SVG artwork, with no added UI dependency or paid service. Public HTTPS posters fall back to the original artwork if unavailable. Event cards preview the first published session and its lowest face value; three concurrent public read chains are allowed. Preview failures do not block booking. Search/category filters apply to loaded event pages. The public API exposes venue IDs rather than venue names: event/session views display the venue reference; owned ticket snapshots display the actual venue name.
+Register a synthetic USER in the UI, choose a published session, select 1–4 seats, hold, create an order, simulate failure and retry success, then open My tickets. The header's 中文 / English switch defaults to Chinese, or a saved choice. It updates text, document language, session-zone dates and exact CNY amounts without reloading or clearing booking state. Only the language preference is persisted in `localStorage` under `ticketflow.language`; blocked storage still allows switching for the current page. Business names/descriptions retain their original text, except for bilingual display copy for the bundled demo shows. This display copy does not change API values or stored snapshots. The UI localizes music, festival, dance, theatre, family and comedy labels. Custom categories retain their original text. API errors use translated safe code mappings and request IDs, without displaying backend exception messages. Translations and their React context live in `frontend/src/i18n.ts` and `i18n-react.tsx`, with no additional dependency.
+
+The homepage and bundled demo listings use locally stored [Pexels photographs](docs/photo-credits.md). Admin-provided HTTPS posters take priority. Missing or failed images fall back to original artwork. Cards preview an on-sale session and its lowest face value, followed in priority by upcoming and closed sales. Events with all sales closed appear last. The browser loads previews for up to three events concurrently. Preview failures do not block booking. Search loaded events by name, venue or category.
+
+The public session API supplies a venue ID. Featured shows use the bilingual venue names from the show list. Other events use the ID to display a consistent fictional location. Issued tickets show the venue name recorded by the backend. Showtimes and sales windows use the time zone stored for each session, with a single “Venue local time” label above the options. Same-day sales show the date once. Windows that cross midnight show both dates, with years included when needed.
 
 The seat map includes stage direction, separate available/selected/held/sold legends, zoom/reset, horizontal scrolling and keyboard arrow navigation. Selected and held seats have individual prices, with a desktop sidebar and a fixed mobile primary action. Order/payment views show the original deadline, countdown and booking steps. Ticket cards expose no credentials; the authenticated detail panel closes with Escape and restores focus. Layout inspiration comes from [Eventbrite](https://www.eventbrite.com/), [Seats.io](https://demo.seats.io/), [Anchor Tickets](https://www.behance.net/gallery/150832507/Anchor-Tickets-UXUI-Design-Case-Study), [TicketsCandy](https://www.behance.net/gallery/206499565/TicketsCandy-Event-ticketing-and-booking-UI-UX-Design) and [shadcn/ui](https://ui.shadcn.com/examples/dashboard). No reference artwork or source code is copied.
 
 Countdown and seat colors are hints; the server owns deadlines and availability. A lost hold response freezes the original selection and offers a retry with the same idempotency key. Access tokens and replay keys stay in tab memory; refresh uses HttpOnly cookies and masked CSRF. Closing/reloading a tab loses outstanding replay keys; query My orders to recover known orders. Simultaneous independent tabs sharing one refresh cookie can race its one-use rotation; replay revokes the family and requires sign-in.
 
-For a fully isolated real browser demo after building the jar and installing frontend dependencies:
+See [Try the booking flow](#try-the-booking-flow) for the isolated browser commands.
+
+Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and runs 17 standard browser checks. The bilingual shortcut test uses simulated responses and makes no paid requests. The other checks cover local photos and venue search, administrator publication through purchase, lost or malformed administrator responses, controlled pagination, localized session cards and sales windows, authored synthetic event copy, search/poster fallback/map controls/long text at mobile widths, checkout and credential focus, competing groups, lost-response replay/mobile and a new purchase after cancellation, bilingual booking/payment/ticket state preservation, saved preferences/loading/empty/error/form states, blocked preference storage, full mobile bilingual purchase, and encoded authentication CSRF/budgets. The helper restarts only its own app between independent browser groups to preserve the default authentication budget, then verifies restart persistence and removes its own resources. Synthetic desktop/mobile screenshots go under ignored `target/`. Credential screenshots and traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
+
+## Optional booking assistant
+
+Use a disposable local environment and synthetic data only. Start the [Java demo](#running-and-testing) with administrator bootstrap and the payment simulator enabled. Use Python 3.13 and uv. The seed command prompts for a synthetic administrator or reads `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` from its process. Run it once per fresh demo. Each run adds two concerts with Saturday and Sunday evening shows, aisles and CNY 120/200 sections.
 
 ```powershell
-Push-Location frontend
-pnpm exec playwright install chromium
-Pop-Location
-pwsh -File ./infra/verify-compose.ps1 -Demo
+pwsh -File ./infra/seed-booking.ps1
+Set-Location agent
+uv sync --locked
+uv run --locked python -m pytest -q
+uv run --locked python -m uvicorn booking.app:app --host 127.0.0.1 --port 8000
 ```
 
-Linux may use `pnpm exec playwright install --with-deps chromium`. If browser download is unavailable and Microsoft Edge is already installed, set `$env:PLAYWRIGHT_CHANNEL='msedge'` for the helper. [Playwright supports installed browser channels](https://playwright.dev/docs/browsers). The helper starts only its own isolated app, MySQL, Redis and Vite process, tests the public admin fixture and fourteen browser checks, including real administrator creation/publication-to-purchase, lost/malformed administrator responses and controlled pagination: authored synthetic event copy, search/poster fallback/map controls/long text at mobile widths, checkout and credential focus, competing groups, lost-response replay/mobile and a new purchase after cancellation, bilingual booking/payment/ticket state preservation, saved preferences/loading/empty/error/form states, blocked preference storage, full mobile bilingual purchase, and encoded authentication CSRF/budgets. The helper restarts only its own app between independent browser groups to preserve the default authentication budget, then verifies restart persistence and removes its own resources. Synthetic desktop/mobile screenshots go under ignored `target/`; credential screenshots/traces are disabled. It requires PowerShell 7, Docker, Node/pnpm on PATH and the browser binary. No Safari/Firefox or production capacity coverage is claimed.
+Set `OPENAI_API_KEY` in the service process environment for live requests. Keep secrets out of frontend configuration. The tests above run offline after dependency installation. Java defaults to `http://127.0.0.1:8080`. For another loopback origin, pass `-BaseUrl` to the seed script and set `TICKETFLOW_BACKEND_URL` in both servers. Start [Vite](#web-demo-and-synthetic-administration) in another terminal. Its `TICKETFLOW_AGENT_URL` defaults to `http://127.0.0.1:8000`.
+
+Sign in as a USER and open **Booking assistant** on Events. Both shortcuts send a question immediately and preserve any draft in the input.
+
+- **What can you do?** explains the assistant’s capabilities locally. It makes no model request and costs nothing.
+- **Suggest one ticket** searches on-sale sessions and checks current inventory. In a new conversation, it suggests one available seat with its showtime and price when a match exists. If the model is unavailable, the shortcut can still run the read-only search against Java. A suggestion never holds a seat or places an order.
+
+For a specific request, try “Two adjacent Starlight seats on Saturday evening, 300 yuan total.” Follow up with “Change to Sunday” or “Hold option 1”. Select **Hold this option** to reserve the displayed group directly without a model request. If those seats were taken, search again. After a hold, check the session, seats, total and countdown. **Confirm purchase** sends the order and simulated payment directly from the browser to Java. **Release hold** cancels through Java. Personal order and ticket queries show up to 20 records.
+
+For the terminal client, run `uv run --locked python -m booking.cli` in `agent/`. Enter a short-lived USER access token when prompted. You can hold seats, but checkout requires the browser. Submit an empty line to exit.
+
+### Boundaries and verification
+
+- FastAPI accepts `POST /agent/chat` with the current access header, a conversation UUID, and language `en` or `zh`. Supply either a message of up to 500 characters or the fields `action` (`hold`) and `optionId` from a current card. The browser requests NDJSON tool progress. Java verifies the account on every turn. Run a single worker. Conversations are scoped by account and UUID, expire after 30 idle minutes and disappear on restart. The service holds no refresh cookie. Reloading the browser loses its conversation ID. Existing holds remain subject to Java expiry.
+- The [LangGraph ReAct loop](agent/booking/flow.py) lets the model choose one permitted tool at a time. It uses the returned data to choose the next action or reply. For natural language, the model decides when to request a hold or release. The server checks that the option belongs to the latest set and matches the current filters. Only the active hold in that conversation can be released. The model has no order or payment tool. Each turn allows up to eight model requests within 60 seconds.
+- The model can receive the current message, filters, calendar, hold presence, public session and seat summaries, and excerpts from up to six recent exchanges kept in memory. Catalog descriptions are untrusted data. The service keeps authorization headers, personal order and ticket results, and ticket credentials out of model requests. Keep personal information and secrets out of your messages.
+- Search checks up to 500 events and fetches sessions for up to 20 title matches. The model can choose among the first four matching sessions by start time. Weekdays use Asia/Shanghai and evening starts at 18:00 venue time. A suitable session yields up to three groups. Prices are summed in integer fen. Adjacency requires the same section, row and block and consecutive positions. For natural language, a seat conflict excludes the whole rejected group and allows two new attempts in the same session. An unknown hold result requires retrying the original request or sending “retry hold” in the same conversation.
+- [Model and rates](agent/booking/config.py) are fixed together. Each request allows up to 16,000 bytes of input and 384 output tokens. The local SQLite ledger reserves USD 0.005 before every request, up to USD 0.04 per turn and USD 5 per database. Timeouts still consume a reservation. Earlier reservations keep their original rate. Estimated costs use reported token counts, with cached input priced separately. Recheck rates before changing the model.
+- In `agent/`, run `uv run --locked python -m booking.trace` to inspect turn IDs, request counts, missing usage, reserved budget and estimated costs. Append a turn ID to replay sanitized tool arguments and results locally. Protect `agent/runtime/`. Deleting the database resets its budget counter.
+
+### Optional paid checks
+
+See the [sanitized evaluation results](agent/eval-results.md). Use fresh synthetic fixtures for each run and check the remaining budget first. Both checks share the local database when run from the same checkout.
+
+- For the **scenario evaluation**, set `TICKETFLOW_BACKEND_URL` explicitly and run `uv run --locked python evaluate.py --live --confirm-simulated-purchase` in `agent/`. The script creates two users and authorizes one simulated purchase. Its 22 scenarios cover 30 turns, including both shortcuts and a second customer taking selected seats. The conservative ceiling is 240 model requests (USD 1.20 reserved). The evaluator checks the remaining budget before each scenario and stops if it cannot cover that scenario’s maximum. It reports passed, failed and skipped scenarios, unexpected orders, verified releases, tool calls, latency, model requests, missing usage, tokens, reserved budget and estimated cost.
+- To test six follow-up messages with a paid model and synthetic seat cards, run `uv run --locked python -m pytest tests/test_react.py -k natural_choice --live-selection` from `agent/`. The maximum reservation is USD 0.24. The default tests use scripted responses.
+- The **live browser check** is a separate Playwright test. It runs two live turns, releases one hold and completes one simulated purchase. Allow up to 16 model requests (USD 0.08 reserved). Set `TICKETFLOW_DEMO_URL` to the running Vite origin and `TICKETFLOW_AGENT_URL` to the booking service origin. Run `pnpm exec playwright test assistant.spec.ts` in `frontend/`.
 
 ## Identity API
 
@@ -196,7 +260,7 @@ The single-instance fixed-window limiter defaults to 30 auth requests per minute
 | Frontend `pnpm test` / `pnpm build` | Memory auth/CSRF, single-flight refresh, replay-key preservation, exact money/IDs, 429 delay; TypeScript and production bundle |
 | `verify-compose.ps1 -Demo` | Real admin script and Chromium/installed Edge UI workflows, mobile width, unknown-response replay, dependency restart persistence, health and non-root image |
 
-From a clean authorized clone of `feat/v1-core`, run the Maven integration command, install/build/test the locked frontend, install the Playwright browser, validate OpenAPI, then run `pwsh -File ./infra/verify-compose.ps1 -Demo`. The helper generates synthetic secrets, uses fresh random ports/projects and removes only its resources; no environment file is required for that verification. Full tests fail if Docker/browser/runtime prerequisites are absent. CI runs this public-source sequence on Ubuntu; inspect the actual run, rather than treating configuration alone as a pass.
+To reproduce the [verification evidence](#verification-evidence), use a clean checkout of the linked `main` revision. Run Maven integration verification, install, test and build the locked frontend, install the Playwright browser, validate OpenAPI, then run `pwsh -File ./infra/verify-compose.ps1 -Demo`. Missing Docker, browser or runtime dependencies cause the corresponding checks to fail.
 
 V1 limits: simulated funds only; no refund, transfer, redemption or credential-key rotation workflow; no fairness queue, waitlist, realtime inventory stream, MQ or distributed rate limiter. The demo loads events/orders/tickets in server pages of 20; it does not provide global server-side search. Credential keys must survive restarts/backups. Firefox/Safari, production deployment, attack-resilience and capacity/load results are unverified. Functional race fixtures are not a throughput benchmark.
 

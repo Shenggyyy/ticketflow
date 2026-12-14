@@ -146,11 +146,12 @@ test('switching languages preserves forms, authentication, seats, hold, order, p
   await choose(page, ['A8', 'A9']);
   const englishTime = await page.locator('.session-list strong').first().textContent();
   await switchTo('中文');
-  await expect(page.locator('.session-panel > .eyebrow')).toHaveText('音乐');
+  await expect(page.locator('.session-header .event-art > span')).toHaveText('音乐');
   expect(await page.locator('.session-list strong').first().textContent()).not.toBe(englishTime);
-  await expect(page.locator('.session-list strong').first()).toContainText('Asia/Shanghai');
+  await expect(page.locator('.session-heading')).toContainText('场馆当地时间');
+  await expect(page.locator('.session-list')).not.toContainText(/Asia\/Shanghai|场馆\s*#\d+/);
   await expect(page.locator('.seat[aria-pressed=true]')).toHaveCount(2);
-  await expect(page.locator('.seat-summary')).toContainText('CNY 256.00');
+  await expect(page.locator('.summary-total')).toContainText('CNY 256.00');
   await expect(page.locator('.session-panel h2')).toHaveText(eventName);
   await page.screenshot({ path: '../target/demo-bilingual-zh.png', fullPage: true });
   const held = page.waitForResponse(r => r.url().endsWith('/holds') && r.request().method() === 'POST');
@@ -159,7 +160,7 @@ test('switching languages preserves forms, authentication, seats, hold, order, p
   await expect(page.getByRole('status')).toContainText('所选座位已全部持有');
   const countdown = await page.getByLabel('持座倒计时', { exact: true }).textContent();
   await switchTo('English');
-  await expect(page.locator('.session-panel > .eyebrow')).toHaveText('Music');
+  await expect(page.locator('.session-header .event-art > span')).toHaveText('Music');
   await expect(page.getByRole('region', { name: 'Current booking' })).toContainText('Hold ' + hold.id);
   await expect(page.getByRole('status')).toContainText('All selected seats');
   const toSeconds = (value: string | null) => { const [minutes, seconds] = value!.split(':').map(Number); return minutes * 60 + seconds; };

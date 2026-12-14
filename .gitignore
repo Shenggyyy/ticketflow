@@ -50,6 +50,24 @@ logs/
 /infra/redis/data/
 /load-tests/raw-results/
 
+# Python environments, local booking data and evaluation output
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.sqlite*
+*.db
+*.db-*
+*.jsonl
+/agent/runtime/
+/agent/trace*/
+/agent/conversations/
+/agent/eval-results/
+/agent/build/
+*.egg-info/
+
 # Editors and operating systems
 .idea/
 *.iml
