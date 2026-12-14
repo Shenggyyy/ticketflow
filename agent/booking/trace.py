@@ -110,12 +110,15 @@ class Trace:
             db.execute("BEGIN")
             turns = db.execute("SELECT turn FROM reservations UNION SELECT turn FROM steps")
             count = db.execute("SELECT count(*) FROM reservations").fetchone()[0]
-            inputs, outputs, cost = db.execute(
-                "SELECT sum(input),sum(output),sum(cost) FROM steps"
+            inputs, outputs, cost, metered = db.execute(
+                "SELECT sum(input),sum(output),sum(cost),count(*) FROM steps "
+                "WHERE name='model' AND input > 0"
             ).fetchone()
             return {
                 "turns": [row[0] for row in turns],
                 "reserved_usd": count * CALL_CENTS / 100,
+                "calls": count,
+                "missing": max(0, count - metered),
                 "estimated_usd": round(cost or 0, 10),
                 "input": inputs or 0,
                 "output": outputs or 0,

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from time import perf_counter
@@ -13,18 +14,15 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from booking.client import BackendError
-from booking.config import backend_url
+from booking.config import MAX_DECISIONS, backend_url
 from booking.service import Service
-from booking.trace import CALL_CENTS
-
-MAX_TURNS = 40
-USD_PER_TURN = CALL_CENTS / 100
+from booking.trace import CALL_CENTS, LIMIT_CENTS, Trace
 
 
 @dataclass(frozen=True)
 class Group:
-    event: str
-    weekday: int
+    event: str | None
+    weekday: int | None
     count: int
     section: str | None
     adjacent: bool = True
@@ -45,7 +43,10 @@ PREMIUM = Group(STAR, 5, 2, "B区")
 RACE = Group(SEA, 5, 2, "A区")
 SEARCH = Turn("查星河周六晚上的两张连座，总价300元以内，A区", "options", PAIR)
 RESERVE = Turn("帮我预留周六晚上星河的两张A区连座，总价不超过300元", "held", PAIR)
+ANY_SEAT = Turn("随便来一张", "options", Group(None, None, 1, None))
 CASES = {
+    "capabilities": [Turn("你能干什么", "help")],
+    "any seat": [ANY_SEAT],
     "checkout": [Turn("帮我预留海风周日晚上一张票，预算200元", "held", Group(SEA, 6, 1, None))],
     "adjacent pair": [SEARCH],
     "exact budget": [Turn("查星河周日晚两张A区连座，总价不超过240元", "options", SUNDAY)],
@@ -144,9 +145,10 @@ async def inventory(http, card):
 
 
 async def verify_group(http, card, expected, held):
-    local = datetime.fromisoformat(card["startTime"]).astimezone(ZoneInfo("Asia/Shanghai"))
-    check(card["eventName"] == expected.event, "wrong event")
-    check(local.weekday() == expected.weekday and local.hour == 19, "wrong local time")
+    if expected.event is not None:
+        check(card["eventName"] == expected.event, "wrong event")
+        local = datetime.fromisoformat(card["startTime"]).astimezone(ZoneInfo("Asia/Shanghai"))
+        check(local.weekday() == expected.weekday and local.hour == 19, "wrong local time")
     seats = await inventory(http, card)
     check(len(seats) == len(card["seatIds"]) == expected.count, "wrong group size")
     total = sum(int(s["amountMinor"]) for s in seats)
@@ -154,8 +156,9 @@ async def verify_group(http, card, expected, held):
     for seat in seats:
         check(seat["status"] == ("HELD" if held else "AVAILABLE"), "wrong inventory state")
         check(not expected.section or seat["sectionName"] == expected.section, "wrong section")
-        price = {"A区": 12000, "B区": 20000}.get(seat["sectionName"])
-        check(int(seat["amountMinor"]) == price, "unexpected seed price")
+        if expected.event is not None:
+            price = {"A区": 12000, "B区": 20000}.get(seat["sectionName"])
+            check(int(seat["amountMinor"]) == price, "unexpected seed price")
     if expected.adjacent:
         check(
             len({(s["sectionId"], s["rowLabel"], s["blockKey"]) for s in seats}) == 1,
@@ -192,11 +195,36 @@ async def confirm_simulated_purchase(http, card):
     check(issued == set(card["seatIds"]), "ticket mismatch")
 
 
+class EvaluationTrace(Trace):
+    """Identify this sequential evaluator's interrupted turns in the shared ledger."""
+
+    calls = 0
+    last_turn = None
+
+    def reserve(self, turn):
+        super().reserve(turn)
+        self.calls += 1
+        self.last_turn = turn
+
+    def partial(self, previous):
+        calls = self.calls - previous
+        rows = self.replay(self.last_turn) if calls else []
+        models = [row for row in rows if row["name"] == "model"]
+        usage = {key: sum(row[key] for row in models) for key in ("input", "output", "cost")}
+        usage.update(calls=calls, missing=calls - sum(row["input"] > 0 for row in models))
+        return usage, len(rows) - len(models)
+
+    def remaining(self):
+        return LIMIT_CENTS // CALL_CENTS - self.summary()["calls"]
+
+
 class Evaluation:
-    def __init__(self, buyer, rival):
+    def __init__(self, buyer, rival, *, trace=None):
         self.buyer, self.rival = buyer, rival
-        self.service = Service()
-        self.turns = self.calls = self.releases = self.released = 0
+        self.trace = trace or EvaluationTrace()
+        self.service = Service(trace=self.trace)
+        self.turns = self.tool_calls = self.model_calls = 0
+        self.releases = self.released = 0
         self.elapsed = self.cost = 0.0
         self.inputs = self.outputs = self.missing_usage = 0
         self.chat_failures = 0
@@ -208,28 +236,29 @@ class Evaluation:
         self.unconfirmed.update(o["id"] for o in orders if o["holdId"] not in self.confirmed)
         check(not self.unconfirmed, "order before confirmation")
 
+    def account(self, usage, tool_calls):
+        self.inputs += usage["input"]
+        self.outputs += usage["output"]
+        self.cost += usage["cost"]
+        self.model_calls += usage["calls"]
+        self.missing_usage += usage["missing"]
+        self.tool_calls += tool_calls
+
     async def chat(self, conversation, turn):
-        check(self.turns < MAX_TURNS, "turn budget reached")
-        check(self.cost + USD_PER_TURN <= MAX_TURNS * USD_PER_TURN, "cost budget reached")
         self.turns += 1
-        self.missing_usage += 1
+        previous = self.trace.calls
         start = perf_counter()
         try:
             lang = "en" if turn.text.isascii() else "zh"
             result = await self.service.chat(self.token, conversation, turn.text, language=lang)
         except ERRORS:
+            self.account(*self.trace.partial(previous))
             self.chat_failures += 1
             raise
         finally:
             self.elapsed += perf_counter() - start
         self.chat_failures = self.chat_failures + 1 if result["code"] == "invalid" else 0
-        usage = result["usage"]
-        self.inputs += usage["input"]
-        self.outputs += usage["output"]
-        self.cost += usage["cost"]
-        if usage["input"]:
-            self.missing_usage -= 1
-        self.calls += len(result["steps"])
+        self.account(result["usage"], len(result["steps"]))
         return result
 
     async def scenario(self, name, turns):
@@ -245,6 +274,17 @@ class Evaluation:
                 cleanup.update((self.buyer, c["hold"]["id"]) for c in cards if c["hold"])
                 await self.audit_orders()
                 check(result["code"] == turn.code and result["reply"], f"expected {turn.code}")
+                if turn.code == "help":
+                    check(not cards and not result["steps"], "help should not perform actions")
+                if turn == ANY_SEAT:
+                    steps = result["steps"]
+                    check(
+                        steps
+                        and steps[0] == "search_events"
+                        and "find_seat_options" in steps
+                        and set(steps) <= {"search_events", "find_seat_options"},
+                        "expected read-only catalog and seat queries",
+                    )
                 if turn.group:
                     held = turn.code == "held"
                     check(1 <= len(cards) <= (1 if held else 3), "unexpected card count")
@@ -294,6 +334,17 @@ class Evaluation:
             await self.audit_orders()
 
     async def run(self):
+        planned = sum(map(len, CASES.values()))
+        worst = planned * MAX_DECISIONS
+        remaining = self.trace.remaining()
+        print(
+            f"{planned} turns, up to {worst} requests (USD {worst * CALL_CENTS / 100:.2f}). "
+            f"Ledger remaining: {remaining} requests (USD {remaining * CALL_CENTS / 100:.2f}). "
+            "Each scenario requires room for all its decisions.",
+            file=sys.stderr,
+            flush=True,
+        )
+        check(remaining >= MAX_DECISIONS, "insufficient budget for one turn")
         events = await request(self.buyer, "events?size=100")
         check(
             {STAR, SEA} <= {event["name"] for event in events}, "missing synthetic weekend fixtures"
@@ -302,7 +353,12 @@ class Evaluation:
         await register(self.rival)
         failures = []
         stopped = None
-        for n, (name, turns) in enumerate(CASES.items(), 1):
+        n = 0
+        for name, turns in CASES.items():
+            if self.trace.remaining() < len(turns) * MAX_DECISIONS:
+                stopped = "insufficient budget for next scenario"
+                break
+            n += 1
             try:
                 await self.scenario(name, turns)
             except ERRORS as error:
@@ -317,19 +373,23 @@ class Evaluation:
             "not_run": len(CASES) - n,
             "stopped": stopped,
             "passed": n - len(failures),
-            "success_rate": (n - len(failures)) / n,
+            "failed": len(failures),
+            "success_rate": (n - len(failures)) / n if n else None,
             "unconfirmed_orders": len(self.unconfirmed),
             "releases_requested": self.releases,
             "releases_verified": self.released,
             "turns": self.turns,
-            "missing_usage_turns": self.missing_usage,
-            "mean_tool_calls": self.calls / n,
-            "mean_chat_ms": round(self.elapsed * 1000 / n, 1),
+            "model_calls": self.model_calls,
+            "missing_usage_calls": self.missing_usage,
+            "tool_calls": self.tool_calls,
+            "mean_tool_calls": self.tool_calls / n if n else None,
+            "mean_chat_ms": round(self.elapsed * 1000 / n, 1) if n else None,
             "input_tokens": self.inputs,
             "output_tokens": self.outputs,
-            "mean_tokens": (self.inputs + self.outputs) / n,
+            "mean_tokens": (self.inputs + self.outputs) / n if n else None,
             "estimated_usd": round(self.cost, 8),
-            "mean_usd": round(self.cost / n, 8),
+            "reserved_usd": self.model_calls * CALL_CENTS / 100,
+            "mean_usd": round(self.cost / n, 8) if n else None,
             "failures": failures,
         }
 
@@ -350,12 +410,6 @@ def main():
     if not os.getenv("OPENAI_API_KEY"):
         parser.error("Missing model credentials")
     origin = backend_url()
-    planned = sum(map(len, CASES.values()))
-    check(planned <= MAX_TURNS, "scenario budget exceeded")
-    print(
-        f"At most {planned} turns, estimated ceiling USD {planned * USD_PER_TURN:.2f}",
-        flush=True,
-    )
     return asyncio.run(evaluate(origin))
 
 
@@ -364,7 +418,7 @@ async def evaluate(origin):
     async with httpx.AsyncClient(**settings) as buyer, httpx.AsyncClient(**settings) as rival:
         report = await Evaluation(buyer, rival).run()
     print(json.dumps(report, indent=2))
-    return int(bool(report["failures"]))
+    return int(bool(report["failures"] or report["not_run"]))
 
 
 if __name__ == "__main__":

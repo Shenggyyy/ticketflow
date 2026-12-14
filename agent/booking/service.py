@@ -14,9 +14,24 @@ from .config import TURN_SECONDS, backend_url
 from .flow import Conversation, Turn
 from .model import decide
 from .tools import Tools
-from .trace import Trace
+from .trace import PRIVATE_TEXT, Trace
 
 MESSAGES = {
+    "help": (
+        (
+            "我可以查在售演出，按日期、总预算和连座要求为你推荐 1–4 张票，也能预留或释放座位、查看预留状态、订单和电子票。"
+            "想先看看？试试“随便来一张”。只有你点击“确认购买”，才会下单并模拟支付。"
+        ),
+        (
+            "I can find shows, suggest 1–4 seats by date, budget and adjacency, hold or release seats, "
+            "and check your hold, orders and tickets. Try “Suggest one ticket”. Only clicking Confirm "
+            "purchase places an order and simulates payment."
+        ),
+    ),
+    "private": (
+        "请移除账号、密钥等敏感信息，再告诉我你的购票需求。",
+        "Please remove private details such as credentials before sending your request.",
+    ),
     "conflict": (
         "座位刚被抢走，未能预留其他符合条件的座位。请重新查询。",
         "Those seats were taken. No replacement was held. Search again.",
@@ -62,7 +77,7 @@ MESSAGES = {
 
 def show_time(row):
     zone = ZoneInfo(row["timezone"])
-    return datetime.fromisoformat(row["startTime"]).astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+    return datetime.fromisoformat(row["startTime"]).astimezone(zone).strftime("%Y-%m-%d %H:%M")
 
 
 def account_reply(code: str, rows: list, en: bool) -> str:
@@ -86,12 +101,29 @@ def account_reply(code: str, rows: list, en: bool) -> str:
 def response(turn: Turn, state: dict, language: str) -> dict:
     code = state["code"]
     en = language == "en"
-    if code == "sessions":
+    if code == "reply":
+        reply = turn.answer
+    elif code == "options" and turn.single:
+        card = next(iter(turn.chat.cards.values()))
+        total = int(card["totalAmountMinor"])
+        price = f"{card['currency']} {total // 100}.{total % 100:02d}"
+        details = f"{card['eventName']} · {show_time(card)} · {card['labels'][0]} · {price}"
+        reply = (
+            f"I suggest {details}. Nothing is held. Choose the option to hold it."
+            if en
+            else f"推荐这场：{details}。还没有预留，喜欢的话可以点下方按钮预留。"
+        )
+    elif code == "sessions":
         reply = "\n".join(f"{s['eventName']} · {show_time(s)}" for s in state["result"][:10])
     elif code in ("orders", "tickets"):
         reply = account_reply(code, state["result"], en)
     else:
         reply = MESSAGES[code][en]
+    if turn.answer and code in {"options", "sessions", "no_seats", "no_sessions"}:
+        if code == "sessions" or (code == "options" and turn.single):
+            reply = turn.answer + "\n" + reply
+        else:
+            reply = turn.answer
     if code == "held" and turn.replans:
         reply = (
             "The original seats were taken. Review the replacement. "
@@ -153,11 +185,26 @@ class Service:
                 turn = Turn(chat, Tools(api, conversation), self.trace, self.planner, progress)
                 try:
                     with tracing_context(enabled=False):
-                        state = await turn.run(message)
+                        if PRIVATE_TEXT.search(message):
+                            state = {"code": "private"}
+                        else:
+                            state = await turn.run(message, language)
                 except ValueError:
                     state = {"code": "invalid"}
                 except BackendError:
                     if not chat.pending:
                         raise
                     state = {"code": "unknown"}
-                return response(turn, state, language)
+                payload = response(turn, state, language)
+                if state["code"] in {
+                    "help",
+                    "reply",
+                    "options",
+                    "sessions",
+                    "no_seats",
+                    "no_sessions",
+                } and not PRIVATE_TEXT.search(payload["reply"]):
+                    chat.history.append(
+                        {"user": message[:160], "assistant": payload["reply"][:200]}
+                    )
+                return payload

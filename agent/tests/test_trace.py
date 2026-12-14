@@ -44,6 +44,8 @@ def test_replay_is_ordered_private_and_read_only(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {
         "turns": ["one", "two"],
         "reserved_usd": 0.02,
+        "calls": 1,
+        "missing": 0,
         "estimated_usd": 0.000125,
         "input": 250,
         "output": 50,
