@@ -1,8 +1,10 @@
 """Short-lived, authenticated conversations. Only Java knows the current actor."""
 
 import asyncio
+from datetime import datetime
 from time import monotonic
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from langsmith import tracing_context
@@ -15,6 +17,12 @@ from .tools import Tools
 from .trace import Trace
 
 MESSAGES = {
+    "conflict": (
+        "座位刚被抢走，未能预留其他符合条件的座位。请重新查询。",
+        "Those seats were taken. No replacement was held. Search again.",
+    ),
+    "released": ("已取消预留，座位已释放。", "Hold cancelled and seats released."),
+    "no_hold": ("本次对话没有可用的预留。", "This conversation has no active hold."),
     "options": (
         "以下方案符合条件。可以选一个预留，或继续修改条件。",
         "Choose an option to hold or change your filters.",
@@ -52,13 +60,46 @@ MESSAGES = {
 }
 
 
+def show_time(row):
+    zone = ZoneInfo(row["timezone"])
+    return datetime.fromisoformat(row["startTime"]).astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def account_reply(code: str, rows: list, en: bool) -> str:
+    title = "Recent orders" if code == "orders" else "Recent tickets"
+    if not en:
+        title = "最近的订单" if code == "orders" else "最近的电子票"
+    if not rows:
+        return "No results." if en else "暂无记录。"
+    lines = [title]
+    for row in rows:
+        if code == "orders":
+            total = int(row["totalAmountMinor"])
+            detail = f"{row['currency']} {total // 100}.{total % 100:02d}"
+        else:
+            seat = f"{row['sectionName']} {row['rowLabel']}-{row['seatNumber']}"
+            detail = f"{row['eventName']} · {show_time(row)} · {seat}"
+        lines.append(f"#{row['id']} · {row['status']} · {detail}")
+    return "\n".join(lines)
+
+
 def response(turn: Turn, state: dict, language: str) -> dict:
     code = state["code"]
     en = language == "en"
     if code == "sessions":
-        reply = "\n".join(f"{s['eventName']} · {s['startTime']}" for s in state["result"][:10])
+        reply = "\n".join(f"{s['eventName']} · {show_time(s)}" for s in state["result"][:10])
+    elif code in ("orders", "tickets"):
+        reply = account_reply(code, state["result"], en)
     else:
         reply = MESSAGES[code][en]
+    if code == "held" and turn.replans:
+        reply = (
+            "The original seats were taken. Review the replacement. "
+            if en
+            else "原座位被抢，已改选，请核对新座位。"
+        ) + reply
+    if code == "hold":
+        reply += " " + turn.chat.active["expiresAt"]
     if turn.tools.truncated:
         reply += " Search limited. Narrow the title." if en else " 搜索范围有限，请缩小关键词范围。"
     return {

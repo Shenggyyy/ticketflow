@@ -47,6 +47,8 @@ class Demo:
             return httpx.Response(201, json=HOLD)
         if path == "/me":
             return httpx.Response(200, json={"id": self.user, "role": self.role})
+        if req.method == "DELETE" and path == "/holds/41":
+            return httpx.Response(204)
         return httpx.Response(
             200,
             json={
@@ -54,6 +56,19 @@ class Demo:
                 "/events/11/sessions": [SESSION],
                 "/sessions/21/seats": self.seats,
                 "/holds/41": HOLD,
+                "/me/orders": [
+                    {"id": "72", "currency": "CNY", "totalAmountMinor": "24000", "status": "PAID"}
+                ],
+                "/me/tickets": [
+                    dict(
+                        SESSION,
+                        status="ISSUED",
+                        eventName="Starlight",
+                        sectionName="A",
+                        rowLabel="L",
+                        seatNumber="2",
+                    )
+                ],
             }[path],
         )
 
@@ -173,6 +188,59 @@ async def test_same_conversation_serializes_reservations(demo):
     )
     assert [r["code"] for r in results] == ["held", "hold"]
     assert len(demo.writes) == 1
+
+
+@pytest.mark.parametrize("conflicts", [1, 2, 3])
+async def test_replan_only_with_disjoint_seats_and_stop_after_two_replans(demo, conflicts):
+    # Even a stale seat map showing the original seats must not cause a repeat.
+    for n in range(3, 9):
+        demo.seats.append(dict(SEATS[0], id=str(n + 30), positionInRow=n, seatNumber=str(n)))
+    demo.failures = [
+        httpx.Response(409, json={"code": "SEAT_UNAVAILABLE"}) for _ in range(conflicts)
+    ]
+    ids = [str(31 + conflicts * 2), str(32 + conflicts * 2)]
+    new_hold = dict(HOLD, items=[dict(HOLD["items"][0], sessionSeatId=i) for i in ids])
+    demo.failures.append(httpx.Response(201, json=new_hold))
+    reply = await demo.send("reserve", quantity=2, adjacent=True, budget_yuan="240")
+    attempts = min(conflicts + 1, 3)
+    assert len(demo.writes) == attempts
+    assert reply["steps"] == ["search_events"] + ["find_seat_options", "hold_seats"] * attempts
+    assert len({w.headers["Idempotency-Key"] for w in demo.writes}) == attempts
+    seats = [seat for w in demo.writes for seat in json.loads(w.content)["seatIds"]]
+    assert len(set(seats)) == len(seats) == 2 * attempts
+    if conflicts == 3:
+        assert reply["code"] == "conflict" and not reply["cards"]
+    else:
+        assert reply["code"] == "held" and reply["cards"][0]["seatIds"] == ids
+
+
+async def test_conflict_after_selecting_an_option_does_not_relax_filters(demo):
+    await demo.send(quantity=2, adjacent=True, budget_yuan="240")
+    demo.failures = [httpx.Response(409, json={"code": "SEAT_UNAVAILABLE"})]
+    result = await demo.send("reserve", option=1)
+    assert result["code"] == "conflict" and not result["cards"]
+    assert result["steps"] == ["hold_seats", "find_seat_options"]
+
+
+async def test_unrelated_conflict_is_not_replanned(demo):
+    demo.failures = [httpx.Response(409, json={"code": "HOLD_EXPIRED"})]
+    with pytest.raises(BackendError, match="HOLD_EXPIRED"):
+        await demo.send("reserve", quantity=2)
+    assert len(demo.writes) == 1
+
+
+async def test_orders_tickets_and_abandon_while_holding(demo):
+    await demo.send("reserve", quantity=2)
+    orders = await demo.send("orders")
+    assert orders["cards"][0]["hold"] == HOLD
+    assert "CNY 240.00" in orders["reply"] and "PAID" in orders["reply"]
+    tickets = await demo.send("tickets")
+    assert "Starlight" in tickets["reply"] and "ISSUED" in tickets["reply"]
+    assert all("PAID" not in str(data) and "ISSUED" not in str(data) for data in demo.contexts)
+    result = await demo.send("release")
+    assert result["code"] == "released" and not result["cards"]
+    assert (await demo.send("release"))["code"] == "no_hold"
+    assert demo.requests.count(("DELETE", "/holds/41")) == 1
 
 
 async def test_deadline_and_decision_limits(demo, monkeypatch):

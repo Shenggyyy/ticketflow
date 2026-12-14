@@ -81,6 +81,7 @@ class Turn:
         self.progress = progress
         self.id = uuid4().hex
         self.steps = []
+        self.replans = 0
         self.usage = {"input": 0, "output": 0, "cost": 0.0}
 
     async def interpret(self, message: str) -> Decision:
@@ -101,6 +102,10 @@ class Turn:
     def first(self):
         action = self.decision.action
         chat = self.chat
+        if action in ("orders", "tickets"):
+            if chat.active:
+                return call("get_hold", hold_id=chat.active["id"])
+            return call(f"list_my_{action}")
         if chat.pending:
             # No new selection while a previous write has an unknown outcome.
             original_number = list(chat.cards).index(chat.pending) + 1
@@ -113,7 +118,11 @@ class Turn:
                 return call("hold_seats", option_id=chat.pending)
             return finish("unknown")
         if chat.active:
+            if action == "release":
+                return call("release_hold", hold_id=chat.active["id"])
             return call("get_hold", hold_id=chat.active["id"])
+        if action in ("release", "status"):
+            return finish("no_hold")
         if action not in ("search", "options", "reserve"):
             return finish("clarify")
         updated = self.decision.apply(chat.needs)
@@ -155,6 +164,8 @@ class Turn:
         if name == "find_seat_options":
             chat.cards = self.tools.cards.copy()
             if not result:
+                if self.replans:
+                    return finish("conflict")
                 following = next(self.remaining, None)
                 if following:
                     return self.find(following["id"])
@@ -163,15 +174,33 @@ class Turn:
                 return self.reserve(1)
             return finish("options")
         if name == "hold_seats":
+            if result.get("error") == "SEAT_UNAVAILABLE":
+                card = chat.cards[state["args"]["option_id"]]
+                # Java reports a group conflict without naming the contested seat.
+                self.tools.excluded.update(card["seatIds"])
+                chat.cards.clear()
+                if self.replans >= 2 or state["count"] + 2 > MAX_DECISIONS:
+                    return finish("conflict")
+                self.replans += 1
+                return self.find(card["sessionId"])
             if result["status"] != "ACTIVE":
                 return finish("inactive")
             return finish("held")
         if name == "get_hold":
+            card = next(iter(chat.cards.values()))
+            check_snapshot(result, card)
             if result["status"] != "ACTIVE":
                 chat.cards.clear()
-                return finish("inactive")
-            next(iter(chat.cards.values()))["hold"] = result
-            return finish("hold")
+            else:
+                card["hold"] = result
+            if self.decision.action in ("orders", "tickets"):
+                return call(f"list_my_{self.decision.action}")
+            return finish("hold" if chat.active else "inactive")
+        if name == "release_hold":
+            chat.cards.clear()
+            return finish("released")
+        if name in ("list_my_orders", "list_my_tickets"):
+            return finish(self.decision.action)
         return finish("clarify")
 
     async def execute(self, state: State):
@@ -200,6 +229,8 @@ class Turn:
             if name == "hold_seats" and 400 <= exc.status < 500:
                 self.chat.pending = None
                 self.chat.original = None
+                if exc.status == 409 and exc.code == "SEAT_UNAVAILABLE":
+                    return {"result": result}
             raise
         finally:
             self.trace.record(self.id, name, args, result, round(1000 * (monotonic() - start)))
@@ -211,9 +242,9 @@ class Turn:
 
         async def route(state: State):
             count = state["count"]
-            if count and state["name"] == "hold_seats" and "status" in state["result"]:
-                return self.next_step(state)
             if count >= MAX_DECISIONS:
+                if state["name"] == "hold_seats":
+                    return self.next_step(state)
                 return finish("limit")
             if count == 0:
                 self.decision = await self.interpret(message)
