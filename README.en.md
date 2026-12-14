@@ -1,8 +1,50 @@
-# TicketFlow
+<h1 align="center">🎫 TicketFlow</h1>
 
-**Fair & Reliable Event Ticketing Platform**
+<p align="center"><strong>Fair & reliable seated event ticketing</strong><br>One winner per contested seat · all-or-nothing group holds · replayed requests never double-charge</p>
 
-[中文说明](README.md) · [Product specification](PROJECT_SPEC.md) · [Development roadmap](ROADMAP.md)
+<p align="center">
+  <a href="https://github.com/Shenggyyy/ticketflow/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Shenggyyy/ticketflow/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <img alt="Java 21" src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white">
+  <img alt="Spring Boot 4.1" src="https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F?logo=springboot&logoColor=white">
+  <img alt="MySQL 8.4" src="https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white">
+  <img alt="Redis 8" src="https://img.shields.io/badge/Redis-8-FF4438?logo=redis&logoColor=white">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white">
+  <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white">
+</p>
+
+<p align="center"><a href="README.md">中文</a> · <a href="PROJECT_SPEC.md">Product specification</a> · <a href="ROADMAP.md">Development roadmap</a> · <a href="docs/api.en.md">API reference</a></p>
+
+<p align="center"><img src="docs/images/home.jpg" alt="Home: browse events" width="860"></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/seat-map.jpg" alt="Seat map with stage direction"><p align="center"><sub>Seat map with stage direction</sub></p></td>
+    <td width="50%"><img src="docs/images/checkout.jpg" alt="Checkout: 10-minute hold countdown and simulated payment"><p align="center"><sub>Checkout: 10-minute hold countdown and simulated payment</sub></p></td>
+  </tr>
+</table>
+
+<details>
+<summary>Admin: venue layout editor</summary>
+<p align="center"><img src="docs/images/admin.jpg" alt="Admin: venue layout editor" width="760"></p>
+</details>
+
+<p align="center"><sub>Screenshots come from the Playwright run in the isolated demo script and show synthetic data only (Chinese UI).</sub></p>
+
+## Contents
+
+- [V1 at a glance](#v1-at-a-glance)
+- [Highlights](#highlights)
+- [Architecture](#architecture)
+- [Product direction](#product-direction)
+- [Intended technical direction](#intended-technical-direction)
+- [Core design guarantees](#core-design-guarantees)
+- [Running and testing](#running-and-testing)
+- [Web demo and synthetic administration](#web-demo-and-synthetic-administration)
+- [Optional booking assistant](#optional-booking-assistant)
+- [API reference](#api-reference)
+- [API, architecture and V1 verification](#api-architecture-and-v1-verification)
+- [References and attribution](#references-and-attribution)
 
 ## V1 at a glance
 
@@ -36,6 +78,61 @@ On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. For a hands-on demo, 
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) released 100 distinct pre-authenticated users from one barrier to request the same available seat through MockMvc, Spring Security and real MySQL. With controlled time and no cancellation or expiry, **1 hold succeeded and 99 requests returned 409 `SEAT_UNAVAILABLE`**. No rate limits, timeouts or system errors occurred. The database contained one hold and one item, with zero sales or tickets. This checks correctness only. It provides no measurements of QPS, TCP throughput, latency percentiles or production capacity.
 
 [FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) replays a two-seat hold and order, simulates a failure and submits four concurrent confirmations with different keys. It checks for one successful settlement and two tickets owned by the buyer. See [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java) for conflicting requests, [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java) for stale expiry jobs and [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java) for payment versus cancellation or expiry.
+
+## Highlights
+
+| | Capability | How |
+|---|---|---|
+| 🎯 | **No overselling** | MySQL is the single inventory authority; seat rows are locked in primary-key order. 100 users racing for 1 seat: 1 success / 99 conflicts |
+| 🧩 | **All-or-nothing group holds** | 1–4 seats are held with a price snapshot in one transaction; any unavailable seat rolls back the group |
+| 🔁 | **Idempotent, safe retries** | Holds and payments require an `Idempotency-Key`; replays return the original result and concurrent keys settle once |
+| ⏱️ | **Automatic expiry** | Holds last 10 minutes by default; a bounded scheduler re-checks under row locks and late payments are rejected |
+| 🔐 | **Secure auth** | PBKDF2 passwords, 10-minute JWTs, single-use rotating HttpOnly refresh cookies, CSRF and rate limits |
+| 🎫 | **Protected e-tickets** | Ticket codes stored only as SHA-256 hash plus AES-GCM ciphertext; QR codes served to the authenticated owner |
+| 🌏 | **Bilingual frontend** | React 19 seat map, countdowns and mobile layout; switching language keeps booking state |
+| 🤖 | **Optional AI booking assistant** | LangGraph ReAct tool calls limited to search and holds; purchase needs explicit browser confirmation |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U(["👤 User / Admin"]) --> FE["React 19 frontend<br/>bilingual · seat map"]
+    FE -- "REST /api/v1<br/>JWT + CSRF" --> APP
+    AG["Optional booking assistant<br/>FastAPI + LangGraph"] -- "REST (user token)" --> APP
+    FE -. "NDJSON chat" .-> AG
+    subgraph APP["Spring Boot 4 modular monolith"]
+        direction TB
+        ID["identity<br/>accounts · JWT · refresh"]
+        CA["catalog<br/>venues · events · pricing · publish"]
+        RE["reservation<br/>atomic holds · expiry"]
+        OR["order<br/>price-snapshot orders"]
+        PA["payment<br/>simulated payment · settlement"]
+        TI["ticket<br/>e-tickets · QR"]
+    end
+    APP --> DB[("MySQL 8.4<br/>authoritative inventory · Flyway")]
+    APP --> RD[("Redis 8<br/>V1: connectivity and health only")]
+```
+
+### Booking flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant API as TicketFlow API
+    participant DB as MySQL
+    User->>API: POST /holds (1–4 seats + Idempotency-Key)
+    API->>DB: Lock seat rows in key order, group AVAILABLE → HELD
+    API-->>User: Hold with 10-minute deadline
+    User->>API: POST /orders (holdId)
+    API->>DB: Copy server price snapshot, order PENDING_PAYMENT
+    User->>API: POST /payments/{orderId}/confirm
+    API->>DB: One transaction: payment · order PAID · seats SOLD · tickets issued
+    API-->>User: Owner's e-tickets and QR codes
+    Note over API,DB: Unpaid at deadline: scheduler releases seats and expires order and hold
+```
+
+Module boundaries, ER diagram, transactions and lock order are described in [core architecture](docs/architecture/v1-core.md), [inventory publication](docs/architecture/inventory-publication.md) and [query plans](docs/architecture/query-plans.md).
 
 ## Product direction
 
@@ -173,72 +270,11 @@ For the terminal client, run `uv run --locked python -m booking.cli` in `agent/`
 
 ### Boundaries and verification
 
-- FastAPI accepts `POST /agent/chat` with the current access header, a conversation UUID, and language `en` or `zh`. Supply either a message of up to 500 characters or the fields `action` (`hold`) and `optionId` from a current card. The browser requests NDJSON tool progress. Java verifies the account on every turn. Run a single worker. Conversations are scoped by account and UUID, expire after 30 idle minutes and disappear on restart. The service holds no refresh cookie. Reloading the browser loses its conversation ID. Existing holds remain subject to Java expiry.
-- The [LangGraph ReAct loop](agent/booking/flow.py) lets the model choose one permitted tool at a time. It uses the returned data to choose the next action or reply. For natural language, the model decides when to request a hold or release. The server checks that the option belongs to the latest set and matches the current filters. Only the active hold in that conversation can be released. The model has no order or payment tool. Each turn allows up to eight model requests within 60 seconds.
-- The model can receive the current message, filters, calendar, hold presence, public session and seat summaries, and excerpts from up to six recent exchanges kept in memory. Catalog descriptions are untrusted data. The service keeps authorization headers, personal order and ticket results, and ticket credentials out of model requests. Keep personal information and secrets out of your messages.
-- Search checks up to 500 events and fetches sessions for up to 20 title matches. The model can choose among the first four matching sessions by start time. Weekdays use Asia/Shanghai and evening starts at 18:00 venue time. A suitable session yields up to three groups. Prices are summed in integer fen. Adjacency requires the same section, row and block and consecutive positions. For natural language, a seat conflict excludes the whole rejected group and allows two new attempts in the same session. An unknown hold result requires retrying the original request or sending “retry hold” in the same conversation.
-- [Model and rates](agent/booking/config.py) are fixed together. Each request allows up to 16,000 bytes of input and 384 output tokens. The local SQLite ledger reserves USD 0.005 before every request, up to USD 0.04 per turn and USD 5 per database. Timeouts still consume a reservation. Earlier reservations keep their original rate. Estimated costs use reported token counts, with cached input priced separately. Recheck rates before changing the model.
-- In `agent/`, run `uv run --locked python -m booking.trace` to inspect turn IDs, request counts, missing usage, reserved budget and estimated costs. Append a turn ID to replay sanitized tool arguments and results locally. Protect `agent/runtime/`. Deleting the database resets its budget counter.
+Session isolation, what the model can see, search and adjacency rules, spending caps and the optional paid evaluations are in **[docs/booking-agent.en.md](docs/booking-agent.en.md)**.
 
-### Optional paid checks
+## API reference
 
-See the [sanitized evaluation results](agent/eval-results.md). Use fresh synthetic fixtures for each run and check the remaining budget first. Both checks share the local database when run from the same checkout.
-
-- For the **scenario evaluation**, set `TICKETFLOW_BACKEND_URL` explicitly and run `uv run --locked python evaluate.py --live --confirm-simulated-purchase` in `agent/`. The script creates two users and authorizes one simulated purchase. Its 22 scenarios cover 30 turns, including both shortcuts and a second customer taking selected seats. The conservative ceiling is 240 model requests (USD 1.20 reserved). The evaluator checks the remaining budget before each scenario and stops if it cannot cover that scenario’s maximum. It reports passed, failed and skipped scenarios, unexpected orders, verified releases, tool calls, latency, model requests, missing usage, tokens, reserved budget and estimated cost.
-- To test six follow-up messages with a paid model and synthetic seat cards, run `uv run --locked python -m pytest tests/test_react.py -k natural_choice --live-selection` from `agent/`. The maximum reservation is USD 0.24. The default tests use scripted responses.
-- The **live browser check** is a separate Playwright test. It runs two live turns, releases one hold and completes one simulated purchase. Allow up to 16 model requests (USD 0.08 reserved). Set `TICKETFLOW_DEMO_URL` to the running Vite origin and `TICKETFLOW_AGENT_URL` to the booking service origin. Run `pnpm exec playwright test assistant.spec.ts` in `frontend/`.
-
-## Identity API
-
-Email identity uses trimmed, lowercase ASCII addresses without provider-specific dot/plus rewriting. Passwords have 12–128 characters and use salted PBKDF2 through Spring Security's versioned encoder. All identifiers in API responses are strings.
-
-Fetch `GET /api/v1/auth/csrf` with browser credentials before every authentication flow. Preserve its HttpOnly `XSRF-TOKEN` cookie and send the returned masked `token` in `X-XSRF-TOKEN` on register, login, refresh and logout. Registration accepts only `email`, `password`, `displayName`; login accepts only `email`, `password`. Unknown properties (including `role`) are rejected.
-
-Login and refresh return a 10-minute Bearer access token and set a 7-day HttpOnly, SameSite=Strict refresh cookie scoped to `/api/v1/auth`. Cookies are Secure except in `local`. Keep access tokens in memory and send `Authorization: Bearer ...` to `GET /api/v1/me` and protected APIs. Refresh rotates once; replay, expiration and logout revoke the family. Logout revokes refresh access; previously issued access tokens retain their short lifetime unless the account is disabled. Disabled accounts are rejected on authenticated requests.
-
-`JWT_KEY` is required: locally generate at least 32 cryptographically random bytes, Base64 encode them, and supply the value outside source control. CORS permits explicit local loopback origins on port 5173; other profiles default to no cross-origin access. Administrator bootstrap is opt-in in `local` through `ADMIN_BOOTSTRAP_ENABLED`, `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`; it never promotes an existing USER or replaces an existing administrator's password.
-
-## Venue administration
-
-Use an ADMIN Bearer token for `POST/GET /api/v1/admin/venues`, `GET /venues/{id}`, `POST/GET /venues/{id}/sections`, `POST /sections/{id}/seats` and `GET /venues/{id}/layout` (all relative to `/api/v1/admin`). Venue creation accepts `name`, `address`, `timezone` (IANA); section creation accepts `name`, `displayOrder`. Seat creation accepts `{seats:[...]}` with `rowLabel`, `seatNumber`, `positionInRow`, `blockKey`, `xCoordinate`, `yCoordinate`, `enabled`. A seat batch belongs only to the path's section and is atomic.
-
-V1 bounds: 100 sections and 5,000 physical seats per venue, 1–100 seats per write, coordinates 0–10,000 with at most 3 decimals, venue list pages 1–100 items. Seat numbers and row positions are unique within a section/row. `blockKey` identifies contiguous blocks separated by aisles; physical seats carry no sale/hold status. Layout returns sections ordered by display order/ID and seats by row/position/ID using two queries regardless of seat count. Empty venues and sections are supported.
-
-## Catalog and publication
-
-ADMIN creates `POST /api/v1/admin/events` (`name`, `description`, `category`, optional HTTPS `posterUrl`), then `POST /admin/events/{id}/sessions` (`venueId`, `startTime`, `salesStartTime`, `salesEndTime`, IANA `timezone`). Dates require UTC/offset timestamps and satisfy `salesStartTime < salesEndTime <= startTime`; creation stays DRAFT. Admin list/detail routes expose drafts; public `GET /api/v1/events`, `/events/{id}`, `/events/{id}/sessions` expose published content only. Event/venue lists use zero-based `page`, bounded `size`; an event has at most 100 sessions.
-
-`POST /api/v1/admin/sessions/{id}/price-tiers` accepts `name`, `amountMinor`, `currency: "CNY"`, and distinct `sectionIds` from that venue. Each section has one price per session. Unit price is 0–2,305,843,009,213,693,951 minor units, bounded for four-seat totals; monetary responses use decimal strings to preserve browser precision. `GET` on the same route lists pricing. `POST /sessions/{id}/publish` under `/api/v1/admin` validates all enabled seats and prices, generates complete inventory and freezes layout/pricing atomically. Replay returns the published session; publishing after the sales deadline fails. Publication before sales open is allowed.
-
-`GET /api/v1/sessions/{id}/seats` returns ordered availability, geometry, price and version without holder identity. Sessions have separate inventory even when sharing physical seats. Infrastructure profiles use database UTC time through a replaceable `Clock`; timestamps retain microsecond precision and session responses include the local offset display. See [the inventory publication decision](docs/architecture/inventory-publication.md) for module ownership, snapshots and transaction boundaries. Published-layout editing and paid-event refunds are outside this flow.
-
-## Reservation API
-
-An authenticated Bearer caller can `POST /api/v1/holds` with `{sessionId,seatIds}` (1–4 distinct session-inventory IDs) and an `Idempotency-Key` of 8–128 ASCII letters/digits or `. _ : -`. The server checks the current sale window after locking each seat by ascending primary key. Every seat is held and snapshotted in one transaction, or none are. Prices and user identity cannot be supplied by the client. Reusing the same key and seat set returns the original hold/deadline, including after cancellation/expiry; changing the request with that key returns 409. Failed transactions do not retain a completed result.
-
-`GET /api/v1/holds/{id}` returns the owner's hold, immutable item prices, original deadline and server time. `DELETE` cancels only unpaid holds, is replay safe, and hides another user's hold with 404. Holds default to 10 minutes (`HOLD_MINUTES`, 1–30); no order creation or client timer extends this deadline. An existing valid hold can outlast the sale-creation window. The scheduler scans at most 100 candidates every 15 seconds (`HOLD_CLEANUP_DELAY_MS`, 10,000–30,000), rechecks each under hold/ordered-seat locks, and only releases rows still HELD by that hold. Tests invoke workers explicitly with scheduling disabled. Expired rows may remain visibly HELD until cleanup; they are never eligible for late settlement.
-
-Hold lifecycle orchestration lives in `order.application`, using reservation application ports. Every existing-hold lifecycle transaction locks the hold, its existing order if present, and ordered seat rows. Write transactions use READ COMMITTED, explicit point locks and a 3-second InnoDB lock wait. Only MySQL deadlock (1213) and lock-timeout (1205) failures retry the complete transaction, at most three attempts. Exhausted contention returns 503 separately from a 409 seat conflict. Eight-client functional races and real connection lock/deadlock tests establish bounded invariants, not capacity or throughput claims.
-
-## Order API
-
-`POST /api/v1/orders` accepts only `{holdId}` from an authenticated owner. It checks ACTIVE status, the original deadline and current ownership of every locked seat, copies hold prices and seat display snapshots, and uses checked integer addition. The hold remains ACTIVE while the order is PENDING_PAYMENT. A unique hold-to-order relationship and the hold lock arbitrate concurrent creation; repeated requests return the original order even after cancellation/expiration, without extending its deadline. No separate request key is needed: the owned hold is the operation's stable identity.
-
-`GET /api/v1/orders/{id}` and `GET /api/v1/me/orders?page=0&size=20` expose only owned orders; page size is 1–100. IDs and minor-unit amounts are decimal strings. `DELETE /api/v1/holds/{id}` cancels both the unpaid order and hold in one transaction. The existing expiry worker likewise expires both and safely releases seats. Deadline eligibility is enforced on writes even before scheduled cleanup catches up.
-
-## Simulated payment API
-
-Set `PAYMENT_SIMULATOR_ENABLED=true` explicitly in `local`/`demo`/`test` to expose `POST /api/v1/payments/{orderId}/confirm` and `/fail`. The example local Compose configuration opts in; the application default is disabled. Production cannot enable the simulator, including when combined with a local profile. These routes require the authenticated owner and `Idempotency-Key`; omit the body or send `{}`. Unknown fields such as client amounts are rejected. No real payment provider, network call or funds are involved.
-
-Each failed attempt is persisted, leaves the valid hold/seat reservation intact, and can be retried with a new key until the original deadline. Same-key replay returns that attempt; a changed order/outcome with the key returns 409. Successful confirmation atomically writes the payment, PAID order, CONVERTED hold, SOLD seats and one minimal ticket entitlement per order item. Concurrent distinct keys cannot settle twice; after payment a new key returns the recorded successful attempt. The final eligibility check uses fresh server time after lifecycle locks; `now >= deadline` rejects late settlement. The original key and owned order reads recover a lost response. Owned ticket queries and protected credentials are documented below.
-
-## Ticket API and credentials
-
-`GET /api/v1/me/tickets?page=0&size=20` lists owned entitlements and immutable event/session/venue/seat/price display snapshots, with no credential. `GET /api/v1/tickets/{id}` returns the owner's ticket and opaque `ticketCode`; `GET /api/v1/tickets/{id}/qr` returns its PNG representation with the same Bearer authorization. Another user's ticket returns 404, inactive credentials return 409, and API responses use `Cache-Control: no-store`. A QR image carries a credential; no redemption or anti-replay service is implemented.
-
-`TICKET_CREDENTIAL_KEY` is a required, independent, Base64-encoded 32-byte key. Keep it securely with database backups and retain it across restarts; JWT rotation does not affect ticket credentials. Losing or arbitrarily replacing it makes existing credentials unreadable. Key rotation requires a separately designed migration. Ticket codes use 32 random bytes; the database stores SHA-256 hashes and AES-GCM ciphertext, with a fresh IV and ticket/owner associated data. Codes are never emitted in logs or list responses. ZXing core 3.5.4 provides QR encoding; Java 21's standard Cipher provides encryption.
-
-M6 paid entitlements keep their IDs and unique order-item/seat relationships during the M7 upgrade. Existing display fields are snapshotted at migration time, and their credentials initialize once on the first authorized detail request. New settlement creates the ticket, display snapshot and protected credential within the original transaction; failures roll back settlement. Concurrent repeated issuance returns the existing entitlement rather than creating another.
+Request fields, limits and semantics for identity, venues, catalog and publication, reservations, orders, simulated payment and tickets live in **[docs/api.en.md](docs/api.en.md)**. The machine-readable contract is [OpenAPI 3.1.1](docs/openapi.json).
 
 ## API, architecture and V1 verification
 
