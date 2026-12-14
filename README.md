@@ -1,8 +1,50 @@
-# TicketFlow
+<h1 align="center">🎫 TicketFlow</h1>
 
-**公平、可靠的活动票务平台 / Fair & Reliable Event Ticketing Platform**
+<p align="center"><strong>公平、可靠的活动选座票务平台</strong><br>多人抢同一座位只成功一个 · 成组锁座全有或全无 · 重放请求不会重复扣款</p>
 
-[English](README.en.md) · [完整项目规格](PROJECT_SPEC.md) · [开发路线](ROADMAP.md)
+<p align="center">
+  <a href="https://github.com/Shenggyyy/ticketflow/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Shenggyyy/ticketflow/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <img alt="Java 21" src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white">
+  <img alt="Spring Boot 4.1" src="https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F?logo=springboot&logoColor=white">
+  <img alt="MySQL 8.4" src="https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white">
+  <img alt="Redis 8" src="https://img.shields.io/badge/Redis-8-FF4438?logo=redis&logoColor=white">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white">
+  <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white">
+</p>
+
+<p align="center"><a href="README.en.md">English</a> · <a href="PROJECT_SPEC.md">完整项目规格</a> · <a href="ROADMAP.md">开发路线</a> · <a href="docs/api.md">API 参考</a></p>
+
+<p align="center"><img src="docs/images/home.jpg" alt="首页：活动浏览" width="860"></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/seat-map.jpg" alt="选座：舞台方向与座位图"><p align="center"><sub>选座：舞台方向与座位图</sub></p></td>
+    <td width="50%"><img src="docs/images/checkout.jpg" alt="下单：10 分钟倒计时与模拟支付"><p align="center"><sub>下单：10 分钟倒计时与模拟支付</sub></p></td>
+  </tr>
+</table>
+
+<details>
+<summary>管理后台：场馆布局编辑</summary>
+<p align="center"><img src="docs/images/admin.jpg" alt="管理后台：场馆布局编辑" width="760"></p>
+</details>
+
+<p align="center"><sub>界面截图来自隔离演示脚本自动运行的 Playwright 测试，数据均为合成数据。</sub></p>
+
+## 目录
+
+- [V1 概览](#v1-概览)
+- [核心亮点](#核心亮点)
+- [系统架构](#系统架构)
+- [产品方向](#产品方向)
+- [技术方向](#技术方向)
+- [核心设计保证](#核心设计保证)
+- [运行与测试](#运行与测试)
+- [网页演示与合成管理员操作](#网页演示与合成管理员操作)
+- [可选购票助手](#可选购票助手)
+- [API 参考](#api-参考)
+- [API、架构和 V1 验证](#api架构和-v1-验证)
+- [参考与归属](#参考与归属)
 
 ## V1 概览
 
@@ -36,6 +78,61 @@ Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。手动演示时，先配置�
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) 让 100 个不同的预认证用户在同一起跑屏障后争抢一个可售座位，请求经过 MockMvc、Spring Security 和真实 MySQL。在受控时间、无取消和到期的条件下，**1 次锁座成功，99 次返回 409 `SEAT_UNAVAILABLE`**，限流、超时和系统错误均为 0。数据库仅产生一条 hold 和一条持座明细，售出和出票均为 0。该实验只验证并发正确性，未测量 QPS、TCP 吞吐、延迟分位数或生产容量。
 
 [FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) 重放双座锁座与下单请求，模拟一次支付失败，再用不同 key 并发确认 4 次，断言仅成功结算一次、本人获得两张票。请求冲突见 [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java)，过期旧任务见 [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java)，支付与取消或到期的竞争见 [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java)。
+
+## 核心亮点
+
+| | 能力 | 实现方式 |
+|---|---|---|
+| 🎯 | **不超卖** | MySQL 是库存唯一裁决者；按主键升序逐座位行锁，100 人抢 1 座实测 1 成功 / 99 冲突 |
+| 🧩 | **成组锁座全有或全无** | 1–4 座在同一事务内持有并写入价格快照，任一座位不可用则整组回滚 |
+| 🔁 | **幂等与安全重试** | 持座、支付均要求 `Idempotency-Key`；同 key 重放返回原结果，不同 key 并发只结算一次 |
+| ⏱️ | **到期自动释放** | hold 默认 10 分钟，调度器有界扫描并在行锁下复核，迟到支付一律拒绝 |
+| 🔐 | **安全认证** | PBKDF2 密码、10 分钟 JWT、一次性轮换的 HttpOnly refresh Cookie、CSRF、限流 |
+| 🎫 | **受保护电子票** | 票码仅存 SHA-256 哈希与 AES-GCM 密文，二维码按本人鉴权下发 |
+| 🌏 | **中英双语前端** | React 19 选座图、倒计时、移动端适配，语言切换不丢预订状态 |
+| 🤖 | **可选 AI 购票助手** | LangGraph ReAct 工具调用，只能查询与预留，下单必须用户在浏览器确认 |
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    U(["👤 用户 / 管理员"]) --> FE["React 19 前端<br/>中英双语 · 选座图"]
+    FE -- "REST /api/v1<br/>JWT + CSRF" --> APP
+    AG["可选购票助手<br/>FastAPI + LangGraph"] -- "REST（用户授权）" --> APP
+    FE -. "NDJSON 对话" .-> AG
+    subgraph APP["Spring Boot 4 模块化单体"]
+        direction TB
+        ID["identity<br/>账户 · JWT · 刷新会话"]
+        CA["catalog<br/>场馆 · 活动 · 定价 · 发布"]
+        RE["reservation<br/>原子持座 · 到期释放"]
+        OR["order<br/>价格快照订单"]
+        PA["payment<br/>模拟支付 · 结算"]
+        TI["ticket<br/>电子票 · 二维码"]
+    end
+    APP --> DB[("MySQL 8.4<br/>权威库存 · Flyway")]
+    APP --> RD[("Redis 8<br/>V1 仅连接与健康检查")]
+```
+
+### 购票流程
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor 用户
+    participant API as TicketFlow API
+    participant DB as MySQL
+    用户->>API: POST /holds（1–4 座 + Idempotency-Key）
+    API->>DB: 按主键顺序锁座位行，整组 AVAILABLE → HELD
+    API-->>用户: hold + 10 分钟截止时间
+    用户->>API: POST /orders（holdId）
+    API->>DB: 复制服务端价格快照，订单 PENDING_PAYMENT
+    用户->>API: POST /payments/{orderId}/confirm
+    API->>DB: 同一事务：支付成功 · 订单 PAID · 座位 SOLD · 出票
+    API-->>用户: 本人电子票与二维码
+    Note over API,DB: 超时未支付：调度器释放座位，订单与 hold 标记过期
+```
+
+模块边界、ER 图、事务与锁顺序详见 [核心架构](docs/architecture/v1-core.md)、[库存发布](docs/architecture/inventory-publication.md) 和 [查询计划](docs/architecture/query-plans.md)。
 
 ## 产品方向
 
@@ -171,72 +268,11 @@ uv run --locked python -m uvicorn booking.app:app --host 127.0.0.1 --port 8000
 
 ### 边界与验证
 
-- FastAPI 的 `POST /agent/chat` 接收当前用户的授权头、会话 UUID 和语言 `en` 或 `zh`。请求还需提供最多 500 个字符的消息，或同时提供 `action`（`hold`）和当前卡片的 `optionId`，两种形式互斥。浏览器通过 NDJSON 显示工具进度。Java 每轮验证身份。使用单 worker，会话按账号和 UUID 隔离，空闲 30 分钟或进程重启后失效。服务不持有刷新 Cookie。浏览器刷新会丢失会话 ID，已有预留仍由 Java 到期回收。
-- [LangGraph ReAct 循环](agent/booking/flow.py)让模型每次选择一个允许的工具，根据返回数据决定下一步操作或直接回复。自然语言预留和取消由模型判断。服务端校验预留方案来自当前会话最近一组卡片且筛选条件一致，只允许释放本会话中的有效预留。模型没有下单或支付工具。每轮限时 60 秒，最多请求模型 8 次。
-- 模型可能收到当前消息、筛选条件、日历、是否有预留、公开场次与座位摘要，以及内存中最近最多 6 轮对话的片段。活动描述按不可信数据处理。服务不会将鉴权头、个人订单和电子票查询结果或票务凭证发给模型。请勿在消息里填写个人信息或密钥。
-- 搜索最多检查 500 个活动，读取前 20 个标题匹配活动的场次。模型可以从按开演时间排序的前 4 个匹配场次中选择。星期按上海时区理解，晚场从场馆当地 18 点算起。合适的场次最多返回 3 组座位。总价用整数分求和。连座要求同区、同排、同一过道分块且物理位置连续。自然语言预留遇到库存冲突时排除整组，在同场最多改选两次。预留结果未知时，在同一对话中重发原请求或输入“重试预留”。
-- [模型与费率](agent/booking/config.py)一起配置。单次请求体最多 16,000 字节，输出最多 384 token。本地 SQLite 账本在每次模型请求前预扣 0.005 美元额度，每轮最多预扣 0.04 美元，单库封顶 5 美元。请求超时仍计入预扣。旧预扣记录保留原费率。费用按模型返回的 token 用量估算，缓存输入单独计价。更换模型前须复核费率。
-- 在 `agent/` 运行 `uv run --locked python -m booking.trace`，可查看轮次 ID、模型请求数、缺失用量的请求数、预扣额度和估算费用。追加轮次 ID 可在本地回放脱敏后的工具参数和结果。请保护 `agent/runtime/`，删除数据库会重置预算计数。
+会话隔离、模型可见数据、搜索与连座规则、费用上限和可选付费评测见 **[docs/booking-agent.md](docs/booking-agent.md)**。
 
-### 可选付费验证
+## API 参考
 
-可查看[脱敏评测结果](agent/eval-results.md)。每次运行前请准备新的合成数据并检查剩余额度。在同一份仓库中运行时，两项验证共用本地账本。
-
-- 运行**场景评测**时，显式设置 `TICKETFLOW_BACKEND_URL`，在 `agent/` 下执行 `uv run --locked python evaluate.py --live --confirm-simulated-purchase`。脚本创建两个用户，授权一次模拟购买。22 个场景共 30 轮，包含两种快捷提问和第二位用户抢先占座。按保守上限计算，最多请求模型 240 次，预扣 1.20 美元。每个场景开始前检查余额，若不足以覆盖该场景的最高预扣额，评测将停止。结果包括通过、失败和未运行的场景数，未经确认的订单、释放核验、工具次数、耗时、模型请求数、缺失用量的请求数、token、预扣额度和估算费用。
-- 在 `agent/` 下运行 `uv run --locked python -m pytest tests/test_react.py -k natural_choice --live-selection`，可用真实模型和合成座位卡片测试六种预留表达，最多预扣 0.24 美元。默认测试使用模拟回复。
-- **浏览器联调**是额外的 1 项 Playwright 测试，包含两轮在线对话、一次释放预留和一次模拟购买。最多请求模型 16 次，预扣 0.08 美元。将 `TICKETFLOW_DEMO_URL` 指向运行中的 Vite、`TICKETFLOW_AGENT_URL` 指向购票服务，在 `frontend/` 下运行 `pnpm exec playwright test assistant.spec.ts`。
-
-## 身份 API
-
-邮箱身份采用去除首尾空白、ASCII 小写策略，不按邮箱提供商改写点号或加号。密码长度 12–128 字符，使用 Spring Security 带版本格式的加盐 PBKDF2 编码器。API 响应中的所有 ID 都是字符串。
-
-浏览器在认证流程前携带 credentials 请求 `GET /api/v1/auth/csrf`，保留其 HttpOnly `XSRF-TOKEN` cookie，并将响应中经过掩码处理的 `token` 放进 `X-XSRF-TOKEN` 请求头；注册、登录、刷新和退出都需要此保护。注册只接受 `email`、`password`、`displayName`，登录只接受 `email`、`password`；未知字段（含 `role`）会被拒绝。
-
-登录与刷新返回有效期 10 分钟的 Bearer access token，并设置 7 天、HttpOnly、SameSite=Strict 的 refresh cookie，路径为 `/api/v1/auth`。除 `local` 外 cookie 均为 Secure。access token 保存在内存，通过 `Authorization: Bearer ...` 调用 `GET /api/v1/me` 等受保护接口。刷新 token 只可轮换一次；重放、过期和退出会撤销 family。退出撤销刷新能力；已签发 access token 保留其短暂有效期，账户禁用则会拒绝后续认证请求。
-
-`JWT_KEY` 必填：在本地生成至少 32 字节的密码学随机值，Base64 编码后从源码之外注入。CORS 只显式允许 local 的 5173 端口 loopback 来源，其他 profile 默认不接受跨域。管理员引导仅可在 `local` 通过 `ADMIN_BOOTSTRAP_ENABLED`、`ADMIN_BOOTSTRAP_EMAIL`、`ADMIN_BOOTSTRAP_PASSWORD` 显式开启；不会将已有 USER 提权，也不会替换已有管理员密码。
-
-## 场馆管理
-
-使用 ADMIN Bearer token 调用 `POST/GET /api/v1/admin/venues`、`GET /venues/{id}`、`POST/GET /venues/{id}/sections`、`POST /sections/{id}/seats`、`GET /venues/{id}/layout`（后续路径均相对 `/api/v1/admin`）。创建场馆接受 `name`、`address`、`timezone`（IANA）；创建分区接受 `name`、`displayOrder`。创建座位接受 `{seats:[...]}`，每项包含 `rowLabel`、`seatNumber`、`positionInRow`、`blockKey`、`xCoordinate`、`yCoordinate`、`enabled`。一批座位只属于路径指定的分区，整批原子写入。
-
-V1 上限：每场馆 100 分区、5,000 物理座位；每批写入 1–100 座位；坐标 0–10,000、最多 3 位小数；场馆列表每页 1–100 项。同分区同排的座号与位置均唯一。`blockKey` 表示由过道隔开的连续区块；物理座位没有销售/持有状态。布局按分区展示顺序/ID、座位排/位置/ID 排序，不论座位数量都只执行两次查询；支持空场馆与空分区。
-
-## 目录与发布
-
-ADMIN 通过 `POST /api/v1/admin/events` 创建活动（`name`、`description`、`category`、可选 HTTPS `posterUrl`），再通过 `POST /admin/events/{id}/sessions` 创建场次（`venueId`、`startTime`、`salesStartTime`、`salesEndTime`、IANA `timezone`）。时间必须带 UTC/offset，满足 `salesStartTime < salesEndTime <= startTime`；创建保持 DRAFT。管理员列表/详情可见草稿，公开 `GET /api/v1/events`、`/events/{id}`、`/events/{id}/sessions` 只显示已发布内容。活动/场馆列表采用从 0 开始的 `page` 与有界 `size`，每活动最多 100 个场次。
-
-`POST /api/v1/admin/sessions/{id}/price-tiers` 接受 `name`、`amountMinor`、`currency: "CNY"`、本场馆内不重复的 `sectionIds`。每分区每场次只有一个价格映射。单价范围 0–2,305,843,009,213,693,951 分，为四座总价预留边界；金额响应使用十进制字符串，避免浏览器精度丢失。同路径 `GET` 查询定价。`/api/v1/admin` 下 `POST /sessions/{id}/publish` 完整校验启用座位与价格，原子生成库存并冻结布局/定价；重复请求返回已发布场次，销售截止后拒绝发布，允许在开售前发布。
-
-`GET /api/v1/sessions/{id}/seats` 返回有序库存、几何、价格与版本，不返回持有人身份。同一物理座位在不同场次有独立库存。基础设施 profile 通过可替换 `Clock` 使用数据库 UTC 时间；保留微秒精度，场次响应提供当地 offset 展示。模块归属、快照与事务边界见[库存发布决策](docs/architecture/inventory-publication.md)。该流程不支持发布后布局编辑或已付费活动退款。
-
-## 预约 API
-
-已认证 Bearer 用户可携带 `{sessionId,seatIds}` 调用 `POST /api/v1/holds`；必须选择 1–4 个不重复的场次库存 ID，并提供由 8–128 个 ASCII 字母、数字或 `. _ : -` 组成的 `Idempotency-Key`。服务端按主键升序逐座位加锁，再检查当前销售窗口；整组持有并写价格快照，或整组回滚。客户端不能指定可信价格或用户身份。同 key 同座位集合返回原 hold/期限，包括已取消/到期结果；同 key 不同请求返回 409。失败事务不保存已完成结果。
-
-`GET /api/v1/holds/{id}` 返回 owner 的 hold、不可变明细价格、原截止时间与服务器时间；`DELETE` 仅取消未结算 hold，重复安全，别人的资源统一 404。hold 默认 10 分钟（`HOLD_MINUTES`，1–30）；下单或客户端倒计时不会续期。已有有效 hold 可晚于新预约销售窗口到期。scheduler 每 15 秒（`HOLD_CLEANUP_DELAY_MS`，10,000–30,000）最多扫描 100 个候选，逐 hold/排序座位加锁复核，只释放仍为该 hold 持有的 HELD 行。测试关闭自动调度并显式调用 worker。清理前过期行可能仍显示 HELD，但不会具备迟到结算资格。
-
-生命周期编排位于 `order.application`，通过 reservation 应用接口协作；每个既有 hold 的生命周期事务依次锁 hold、已有订单（如有）和按主键排序的座位行。写事务使用 READ COMMITTED、显式点锁和 3 秒 InnoDB 等待；只有 MySQL 死锁（1213）与锁等待超时（1205）会整事务重试，最多三次。耗尽争用返回 503，与库存冲突 409 区分。八客户端功能竞争及真实连接锁/死锁验证只证明受控不变量，不代表容量或吞吐结论。
-
-## 订单 API
-
-`POST /api/v1/orders` 仅接受已认证 owner 的 `{holdId}`。服务端检查 ACTIVE 状态、原 deadline 和每个已锁座位的当前归属，复制 hold 价格与座位展示快照，并用整数溢出检查加总。订单为 PENDING_PAYMENT 时 hold 仍为 ACTIVE。唯一 hold/订单关系与 hold 行锁协调并发下单；重复请求返回原订单，包括取消/到期后的状态，不续期。无需另一个请求 key：归属明确的 hold 是该操作的稳定身份。
-
-`GET /api/v1/orders/{id}` 和 `GET /api/v1/me/orders?page=0&size=20` 只展示本人订单；分页大小为 1–100。ID 与最小货币单位金额均为十进制字符串。`DELETE /api/v1/holds/{id}` 在同一事务中取消未付款订单和 hold；原过期任务也统一标记二者到期并安全释放座位。即使清理尚未执行，写入口仍强制检查 deadline。
-
-## 模拟支付 API
-
-在 `local`/`demo`/`test` 中显式设置 `PAYMENT_SIMULATOR_ENABLED=true`，才开放 `POST /api/v1/payments/{orderId}/confirm` 和 `/fail`。示例本地 Compose 显式启用；应用默认关闭。生产 profile 不允许启用，包括与 local 混用时。这些接口要求已认证 owner 和 `Idempotency-Key`；不传 body 或传 `{}`，客户端金额等未知字段被拒绝。没有真实支付提供方、网络调用或资金流动。
-
-每次失败尝试持久化，仍有效的 hold 和座位保持不变，可用新 key 重试到原 deadline。同 key 重放返回原尝试；同 key 改订单/结果返回 409。成功确认在同一事务中写入支付、PAID 订单、CONVERTED hold、SOLD 座位，以及每个订单项唯一的最小票权益。不同 key 并发不能重复结算；已付款后新 key 返回已有成功尝试。最终资格检查在生命周期行锁之后读取新服务端时间，`now >= deadline` 拒绝迟到支付。响应丢失可用原 key 或本人订单查询恢复结果。本人票查询和受保护凭证见下文。
-
-## 票 API 与凭证
-
-`GET /api/v1/me/tickets?page=0&size=20` 展示本人权益和不可变的活动/场次/场馆/座位/价格快照，不包含凭证。`GET /api/v1/tickets/{id}` 返回 owner 的票和不透明 `ticketCode`；`GET /api/v1/tickets/{id}/qr` 以相同 Bearer 鉴权返回 PNG 二维码。他人的票返回 404，停用凭证返回 409，API 响应使用 `Cache-Control: no-store`。二维码只承载凭证；尚未实现核销或防重放服务。
-
-`TICKET_CREDENTIAL_KEY` 必填，是独立的 Base64 编码 32 字节密钥。应与数据库备份安全保管，重启时保持不变；JWT 轮换不影响票凭证。丢失或任意替换该密钥会使既有凭证无法读取，密钥轮换需要另行设计迁移。票码使用 32 随机字节，数据库只保存 SHA-256 哈希和 AES-GCM 密文，使用每次新的 IV 及票/owner 关联数据。票码不进入日志或列表响应。二维码使用 ZXing core 3.5.4，加密使用 Java 21 标准 Cipher。
-
-M7 升级保留 M6 已付款权益的 ID 和订单项/座位唯一关系。既有展示字段在迁移时快照，凭证在首次获授权的详情请求中只初始化一次。新结算在原事务中创建票、展示快照和受保护凭证；失败整体回滚。并发重复出票返回既有权益，不新增另一份。
+身份、场馆、目录与发布、预约、订单、模拟支付、票与凭证各接口的请求字段、上限和语义见 **[docs/api.md](docs/api.md)**；机器可读契约见 [OpenAPI 3.1.1](docs/openapi.json)。
 
 ## API、架构和 V1 验证
 
