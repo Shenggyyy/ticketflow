@@ -14,7 +14,12 @@ from .service import Service
 from .tools import Strict
 
 app = FastAPI(title="TicketFlow Booking")
-service = Service()
+
+
+async def get_service():
+    if not hasattr(app.state, "service"):
+        app.state.service = Service()
+    return app.state.service
 
 
 class Chat(Strict):
@@ -23,7 +28,7 @@ class Chat(Strict):
     language: Literal["zh", "en"] = "zh"
 
 
-async def stream_chat(*args):
+async def stream_chat(service: Service, *args):
     events = asyncio.Queue()
 
     async def run():
@@ -68,13 +73,14 @@ async def chat(
     body: Chat,
     response: Response,
     auth: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+    service: Annotated[Service, Depends(get_service)],
     accept: Annotated[str, Header()] = "",
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
         args = (auth.credentials, str(UUID(body.conversationId)), body.message, body.language)
         if "application/x-ndjson" in accept:
-            return await stream_chat(*args)
+            return await stream_chat(service, *args)
         return await service.chat(*args)
     except ValueError:
         raise HTTPException(422, "Invalid conversation") from None

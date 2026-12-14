@@ -122,7 +122,7 @@ async def test_search_with_seat_filters_checks_inventory(demo):
 async def test_chat_rejects_missing_identity_and_untrusted_fields(demo, monkeypatch):
     from booking import app
 
-    monkeypatch.setattr(app, "service", demo.service)
+    monkeypatch.setitem(app.app.dependency_overrides, app.get_service, lambda: demo.service)
     transport = httpx.ASGITransport(app=app.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
         body = {"conversationId": demo.chat, "message": "Test"}

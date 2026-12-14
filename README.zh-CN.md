@@ -142,6 +142,30 @@ V1 是第一个事务闭环版本，不代表整个高并发、分布式及 AI �
 
 Linux 可使用 `pnpm exec playwright install --with-deps chromium`。下载不可用且本机已安装 Edge 时，可设置 `$env:PLAYWRIGHT_CHANNEL='msedge'`。[Playwright 支持已安装浏览器 channel](https://playwright.dev/docs/browsers)。helper 仅启动自己的 app/MySQL/Redis/Vite，验证公开管理员脚本和十四个浏览器检查（含管理员创建发布到消费者购票、管理员响应丢失/格式损坏和受控分页）：人工编写的合成活动文案、搜索/海报回退/座位工具/手机长文本、结算与凭证焦点、交叠组竞争、响应丢失重试/移动布局及取消后再次预订、双语预订/支付/票状态保持、语言恢复/加载/空态/错误/表单反馈、偏好存储受限、完整手机双语购票，以及编码认证路径 CSRF/预算。独立浏览器测试组之间仅重启自己的 app，保留默认认证预算；随后验证重启持久化并清理自己的资源。合成桌面/移动截图放在忽略的 `target/`；禁用凭证截图和 trace。需要 PowerShell 7、Docker、PATH 中的 Node/pnpm 和浏览器。没有 Safari/Firefox 或生产容量验证结论。
 
+## 可选购票助手
+
+仅在隔离的本地环境中使用合成数据。按[运行与测试](#运行与测试)启动 Java，启用管理员引导和模拟支付。准备 Python 3.13 和 uv。种子脚本交互读取合成管理员凭据，也可从当前进程的 `ADMIN_BOOTSTRAP_EMAIL` 和 `ADMIN_BOOTSTRAP_PASSWORD` 读取。在新环境里执行一次即可。每次都会新增两个音乐会，各有周六、周日晚场，设过道和 120 元、200 元两个分区。
+
+```powershell
+pwsh -File ./infra/seed-booking.ps1
+Set-Location agent
+uv sync --locked
+uv run --locked python -m pytest -q
+uv run --locked python -m uvicorn booking.app:app --host 127.0.0.1 --port 8000
+```
+
+线上模型调用需要在服务进程环境中设置 `OPENAI_API_KEY`，不要把密钥放入前端配置。安装依赖后，上述测试可离线执行。Java 默认地址为 `http://127.0.0.1:8080`。使用其他回环地址时，给种子脚本传入 `-BaseUrl`，并在两个服务中设置 `TICKETFLOW_BACKEND_URL`。另开终端启动 [Vite](#网页演示与合成管理员操作)。其 `TICKETFLOW_AGENT_URL` 默认为 `http://127.0.0.1:8000`。
+
+以 USER 登录，展开活动页的购票助手，输入“星河周六晚上两张连座，总价 300 元以内”。可以接着说“改到周日”或“预留第一个方案”。核对场次、座位、总价和倒计时后，点击**确认购买**，浏览器直接向 Java 下单并模拟支付。点击**放弃**会直接向 Java 取消预留。查询本人订单或电子票时最多显示 20 条。命令行客户端在 `agent/` 下运行 `uv run --locked python -m booking.cli`，交互输入短期 USER access token，最多执行到预留。输入空行退出。
+
+### 边界与验证
+
+- FastAPI 的 `POST /agent/chat` 接收当前用户的授权头、会话 UUID、最多 500 个字符的消息和语言 `en` 或 `zh`。浏览器通过 NDJSON 显示工具进度。Java 每轮验证身份。使用单 worker，会话按账号和 UUID 隔离，空闲 30 分钟或进程重启后失效。服务不持有刷新 Cookie。浏览器刷新会丢失会话 ID，已有预留仍由 Java 到期回收。
+- [决策图](agent/booking/flow.py)每轮调用一次模型解析条件变更，后续由代码根据工具结果决定下一步。每轮上限为 8 次决策、60 秒。模型接收用户请求、当前筛选条件、本地日历、是否有预留，以及最多三条作为不可信数据的公开场次信息。请勿输入个人信息和密钥。服务不会把鉴权头、订单列表或电子票凭证发送给模型。
+- 搜索最多检查 500 个活动，读取前 20 个标题匹配活动的场次，按时间检查前 4 个符合条件的场次。星期按上海时区理解，晚场从场馆当地 18 点算起。首个满足要求的场次最多返回 3 组。总价用整数分求和。连座要求同区、同排、同一过道分块且物理位置连续。遇到库存冲突时排除整组，在同场最多改选两次。预留结果未知时，在同一对话中重发原请求或输入“重试预留”。
+- [模型与费率](agent/booking/config.py)一起配置。每次付费请求前由本地 SQLite 预扣 0.02 美元额度，单库封顶 5 美元，超时也计入预扣。请求体最多 16,000 字节，输出最多 384 token。更换模型前须复核定价。在 `agent/` 运行 `uv run --locked python -m booking.trace` 查看用量和轮次 ID，追加轮次 ID 可在本地回放脱敏后的工具数据。请保护 `agent/runtime/`，删除数据库会重置预算计数。
+- **付费**合成评测需在 `agent/` 显式设置 `TICKETFLOW_BACKEND_URL`，再执行 `uv run --locked python evaluate.py --live --confirm-simulated-purchase`。脚本创建两个用户，授权一次模拟购买。20 个场景共 28 轮，最多预扣 0.56 美元，包含第二位用户抢先占座。输出涵盖任务成功率、未经确认的订单、释放核验、每任务平均工具次数与对话耗时、token、估算费用和失败项。浏览器联调需将 `TICKETFLOW_DEMO_URL` 指向运行中的 Vite、`TICKETFLOW_AGENT_URL` 指向购票服务，在 `frontend/` 运行 `pnpm exec playwright test assistant.spec.ts`。该用例包含两轮在线请求和一次模拟购买。重复运行时请准备新数据。
+
 ## 身份 API
 
 邮箱身份采用去除首尾空白、ASCII 小写策略，不按邮箱提供商改写点号或加号。密码长度 12–128 字符，使用 Spring Security 带版本格式的加盐 PBKDF2 编码器。API 响应中的所有 ID 都是字符串。

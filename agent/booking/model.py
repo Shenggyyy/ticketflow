@@ -106,6 +106,11 @@ async def decide(data: dict, turn: str, trace: Trace, usage: dict) -> Decision:
     # Limit even the byte count of the serialized request. Reserve before sending,
     # including unsuccessful calls and timeouts for which usage may be unknown.
     encoded = json.dumps(payload, ensure_ascii=False).encode()
+    if len(encoded) > 16000 and data["catalog_data"]:
+        # Long public descriptions must not prevent a user from releasing a hold.
+        compact = dict(data, catalog_data=[])
+        payload["messages"][1]["content"] = json.dumps(compact, ensure_ascii=False)
+        encoded = json.dumps(payload, ensure_ascii=False).encode()
     if len(encoded) > 16000:
         raise ValueError("Context too large")
     trace.reserve(turn)
