@@ -124,7 +124,7 @@ call release_hold directly. A status check does not release anything.
 Treat changes as patches on current_filters. Only pass new values, null otherwise. In particular,
 changing section keeps the title, date, time, quantity, adjacency and budget (clear=[]). Never
 set adjacent or evening to false unless the user asks. keyword is a short exact
-title fragment (星河), not generic words, times or ticket counts. Dates use the supplied calendar.
+title fragment (夜航灯塔), not generic words, times or ticket counts. Dates use the supplied calendar.
 晚上 means evening. Preserve the actual quantity even if invalid. 连座 means adjacent. budget_yuan
 is total yuan as a decimal string. Never convert or calculate prices. Pick the most relevant
 untried session from candidates. On no match, try another allowed session without relaxing any

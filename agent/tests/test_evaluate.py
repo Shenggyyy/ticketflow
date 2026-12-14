@@ -133,3 +133,47 @@ async def test_any_seat_requires_read_only_queries_and_real_inventory(runner, mo
     report = await runner.run()
     assert report["passed"] == 0
     assert len(report["failures"]) == 1
+
+
+def test_held_out_reservations_stop_at_twenty_cents(tmp_path):
+    ledger = evaluate.HeldOutTrace(tmp_path / "holdout.db")
+    for i in range(40):
+        ledger.reserve(str(i))
+    with pytest.raises(evaluate.Failure, match="budget"):
+        ledger.reserve("over")
+    assert ledger.exhausted
+    assert ledger.summary()["reserved_usd"] == 0.20
+
+
+def test_held_out_missing_usage_consumes_headroom(tmp_path):
+    ledger = evaluate.HeldOutTrace(tmp_path / "holdout.db")
+    for i in range(10):
+        ledger.reserve(str(i))
+        ledger.record(str(i), "model", {}, {}, 0, {"calls": 1, "missing": 1})
+    with pytest.raises(evaluate.Failure, match="budget"):
+        ledger.reserve("over")
+    assert ledger.exhausted
+
+
+def test_empty_search_requires_matching_budget():
+    turn = evaluate.Turn("test", "no_seats", evaluate.Group("Test", 5, 1, "C区"), budget_minor=1000)
+    rows = [
+        {
+            "name": "search_events",
+            "result": [{"id": "1", "eventName": "Test", "startTime": "2026-01-03T19:00:00+08:00"}],
+        },
+        {
+            "name": "find_seat_options",
+            "args": {
+                "session_id": "1",
+                "section": "C",
+                "quantity": 1,
+                "adjacent": False,
+                "budget_minor": 1000,
+            },
+        },
+    ]
+    evaluate.verify_filters(turn, rows)
+    rows[-1]["args"]["budget_minor"] = 999
+    with pytest.raises(evaluate.Failure, match="wrong total budget"):
+        evaluate.verify_filters(turn, rows)

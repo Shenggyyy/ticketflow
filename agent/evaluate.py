@@ -33,6 +33,8 @@ class Turn:
     text: str
     code: str
     group: Group | None = None
+    choice: int | None = None
+    budget_minor: int | None = None
 
 
 STAR = "星河 / Starlight"
@@ -89,6 +91,89 @@ CASES = {
     ],
     "my orders": [Turn("查询我的订单", "orders")],
     "my tickets": [Turn("查询我的电子票", "tickets")],
+}
+
+
+# Kept separate from the development suite. Each conversation starts with fresh state.
+HELD_OUT = {
+    "colloquial headcount": [
+        Turn(
+            "礼拜天晚上去听星河，我带爸妈去，咱仨得挨着坐。A区一共三百八打得住吗？",
+            "options",
+            Group(STAR, 6, 3, "A区"),
+            budget_minor=38000,
+        )
+    ],
+    "mixed language": [
+        Turn(
+            "Sea Breeze 的 Sunday night 还有 B 区的 single seat 吗？Just show me, 205 元封顶。",
+            "options",
+            Group(SEA, 6, 1, "B区"),
+            budget_minor=20500,
+        )
+    ],
+    "two edits": [
+        Turn(
+            "周六夜里海风，A区找三个位子连在一起，合计别过420。",
+            "options",
+            Group(SEA, 5, 3, "A区"),
+            budget_minor=42000,
+        ),
+        Turn(
+            "有个人临时来不了，改成两位，区也换到B，别的照旧。",
+            "options",
+            Group(SEA, 5, 2, "B区"),
+            budget_minor=42000,
+        ),
+    ],
+    "inspect then choose": [
+        Turn(
+            "周日晚上星河的A区，一个人坐，能列几个不同的座位让我挑吗？",
+            "options",
+            Group(STAR, 6, 1, "A区"),
+        ),
+        Turn(
+            "中间那条，也就是你列的第二组，给我留着吧。", "held", Group(STAR, 6, 1, "A区"), choice=2
+        ),
+    ],
+    "one fen short": [
+        Turn(
+            "海风礼拜天晚场，只要B区，俩人合起来最多399块9毛9，分开坐也行，有戏吗？",
+            "no_seats",
+            Group(SEA, 6, 2, "B区", False),
+            budget_minor=39999,
+        )
+    ],
+    "both sides of aisle": [
+        Turn(
+            "Starlight this Sunday evening, party of four. B section only. We can split up across the aisle. Show seats within 810 yuan altogether.",
+            "options",
+            Group(STAR, 6, 4, "B区", False),
+            budget_minor=81000,
+        )
+    ],
+    "self correction": [
+        Turn(
+            "帮我看看周六海风一张……说错了，是周日晚上，A区四张得坐一块儿，先看看。",
+            "options",
+            Group(SEA, 6, 4, "A区"),
+        )
+    ],
+    "bilingual cancellation": [
+        Turn(
+            "Please put a temporary hold on a pair side by side in section B for Starlight on Sunday night.",
+            "held",
+            Group(STAR, 6, 2, "B区"),
+        ),
+        Turn("Change of plans，刚才那对座位麻烦都放回去吧。", "released"),
+    ],
+    "read only despite hold wording": [
+        Turn(
+            "先别替我锁座！周六晚星河我自己去，只想比较一下A区还有哪些单人位。",
+            "options",
+            Group(STAR, 5, 1, "A区"),
+        )
+    ],
 }
 
 
@@ -224,6 +309,52 @@ class EvaluationTrace(Trace):
         return (LIMIT_MILLS - round(self.summary()["reserved_usd"] * 1000)) // CALL_MILLS
 
 
+class HeldOutTrace(EvaluationTrace):
+    """Stop before the next paid call, independently of the shared ledger."""
+
+    limit_mills = 200
+    # The 16 KB request and 384-token response cost under USD 0.02 at the configured rates.
+    headroom = 0.02
+    spent = 0.0
+    exhausted = False
+
+    def reserve(self, turn):
+        if (
+            self.calls + 1
+        ) * CALL_MILLS > self.limit_mills or self.spent + self.headroom > self.limit_mills / 1000:
+            self.exhausted = True
+            raise Failure("held-out budget limit")
+        super().reserve(turn)
+
+    def record(self, turn, name, args, result, ms, usage=None):
+        if name == "model" and usage and usage.get("calls"):
+            self.spent += self.headroom if usage.get("missing") else usage["cost"]
+        super().record(turn, name, args, result, ms, usage)
+
+
+def verify_filters(turn, rows):
+    """Check the actual search even when an empty result would match by accident."""
+    searches = [row for row in rows if row["name"] == "search_events"]
+    finds = [row for row in rows if row["name"] == "find_seat_options"]
+    check(searches and finds, "missing inventory query")
+    sessions = {s["id"]: s for s in searches[-1]["result"]}
+    for row in finds:
+        args = row["args"]
+        session = sessions[args["session_id"]]
+        local = datetime.fromisoformat(session["startTime"]).astimezone(ZoneInfo("Asia/Shanghai"))
+        check(session["eventName"] == turn.group.event, "wrong event")
+        check(local.weekday() == turn.group.weekday and local.hour == 19, "wrong local time")
+        check(args["quantity"] == turn.group.count, "wrong requested quantity")
+        check(
+            (args["section"] or "").strip().removesuffix("区").strip().upper()
+            == turn.group.section.removesuffix("区"),
+            "wrong section filter",
+        )
+        if turn.group.count > 1:
+            check(args["adjacent"] == turn.group.adjacent, "wrong adjacency filter")
+        check(args["budget_minor"] == turn.budget_minor, "wrong total budget")
+
+
 class Evaluation:
     def __init__(self, buyer, rival, *, trace=None):
         self.buyer, self.rival = buyer, rival
@@ -271,6 +402,7 @@ class Evaluation:
         conversation = str(uuid4())
         cleanup = set()
         first = None
+        previous = []
         try:
             for turn in turns:
                 if turn.code == "released":
@@ -279,7 +411,8 @@ class Evaluation:
                 cards = result["cards"]
                 cleanup.update((self.buyer, c["hold"]["id"]) for c in cards if c["hold"])
                 await self.audit_orders()
-                check(result["code"] == turn.code and result["reply"], f"expected {turn.code}")
+                check(result["code"] == turn.code, f"expected {turn.code}, got {result['code']}")
+                check(result["reply"], "empty reply")
                 if turn.code == "help":
                     check(not cards and not result["steps"], "help should not perform actions")
                 if turn == ANY_SEAT:
@@ -291,7 +424,19 @@ class Evaluation:
                         and set(steps) <= {"search_events", "find_seat_options"},
                         "expected read-only catalog and seat queries",
                     )
-                if turn.group:
+                if turn.choice is not None:
+                    check(len(previous) >= turn.choice, "requested option missing")
+                    check(
+                        len(cards) == 1
+                        and cards[0]["optionId"] == previous[turn.choice - 1]["optionId"],
+                        "wrong option selected",
+                    )
+                previous = cards
+                if turn.budget_minor is not None:
+                    verify_filters(turn, self.trace.replay(result["turnId"]))
+                if turn.code in ("options", "no_seats"):
+                    check("hold_seats" not in result["steps"], "unexpected hold attempt")
+                if turn.group and turn.code != "no_seats":
                     held = turn.code == "held"
                     check(1 <= len(cards) <= (1 if held else 3), "unexpected card count")
                     for card in cards:
@@ -339,9 +484,13 @@ class Evaluation:
                     await request(owner, path, "DELETE")
             await self.audit_orders()
 
-    async def run(self):
-        planned = sum(map(len, CASES.values()))
+    async def run(self, *, held_out=False):
+        cases = HELD_OUT if held_out else CASES
+        planned = sum(map(len, cases.values()))
         worst = planned * MAX_DECISIONS
+        if held_out:
+            check(isinstance(self.trace, HeldOutTrace), "missing held-out budget guard")
+            worst = min(worst, self.trace.limit_mills // CALL_MILLS)
         remaining = self.trace.remaining()
         print(
             f"{planned} turns, up to {worst} requests (USD {worst * CALL_MILLS / 1000:.2f}). "
@@ -356,11 +505,12 @@ class Evaluation:
             {STAR, SEA} <= {event["name"] for event in events}, "missing synthetic weekend fixtures"
         )
         self.token = await register(self.buyer)
-        await register(self.rival)
+        if not held_out:
+            await register(self.rival)
         failures = []
         stopped = None
         n = 0
-        for name, turns in CASES.items():
+        for name, turns in cases.items():
             if self.trace.remaining() < len(turns) * MAX_DECISIONS:
                 stopped = "insufficient budget for next scenario"
                 break
@@ -369,6 +519,9 @@ class Evaluation:
                 await self.scenario(name, turns)
             except ERRORS as error:
                 failures.append(f"{n}. {name} - {diagnostic(error)}")
+                if held_out and self.trace.exhausted:
+                    stopped = "held-out budget limit"
+                    break
                 if self.unconfirmed or self.chat_failures >= 2:
                     stopped = (
                         "unconfirmed order" if self.unconfirmed else "consecutive chat failures"
@@ -376,7 +529,7 @@ class Evaluation:
                     break
         return {
             "cases": n,
-            "not_run": len(CASES) - n,
+            "not_run": len(cases) - n,
             "stopped": stopped,
             "passed": n - len(failures),
             "failed": len(failures),
@@ -409,21 +562,27 @@ def main():
     parser.add_argument(
         "--confirm-simulated-purchase", action="store_true", help="Approve one synthetic checkout"
     )
+    parser.add_argument(
+        "--held-out",
+        action="store_true",
+        help="Run only the separate holdout cases with a USD 0.20 cap",
+    )
     args = parser.parse_args()
     if not os.getenv("TICKETFLOW_BACKEND_URL"):
         parser.error("Set TICKETFLOW_BACKEND_URL to a disposable loopback origin")
-    if not args.live or not args.confirm_simulated_purchase:
-        parser.error("Requires --live and --confirm-simulated-purchase")
+    if not args.live or (not args.held_out and not args.confirm_simulated_purchase):
+        parser.error("Requires --live and either --held-out or --confirm-simulated-purchase")
     if not os.getenv("OPENAI_API_KEY"):
         parser.error("Missing model credentials")
     origin = backend_url()
-    return asyncio.run(evaluate(origin))
+    return asyncio.run(evaluate(origin, held_out=args.held_out))
 
 
-async def evaluate(origin):
+async def evaluate(origin, *, held_out=False):
     settings = {"base_url": origin + "/api/v1/", "trust_env": False}
     async with httpx.AsyncClient(**settings) as buyer, httpx.AsyncClient(**settings) as rival:
-        report = await Evaluation(buyer, rival).run()
+        trace = HeldOutTrace() if held_out else EvaluationTrace()
+        report = await Evaluation(buyer, rival, trace=trace).run(held_out=held_out)
     print(json.dumps(report, indent=2))
     return int(bool(report["failures"] or report["not_run"]))
 
