@@ -34,6 +34,7 @@
 ## 目录
 
 - [V1 概览](#v1-概览)
+- [手动启动（在浏览器中自己操作）](#手动启动在浏览器中自己操作)
 - [核心亮点](#核心亮点)
 - [系统架构](#系统架构)
 - [产品方向](#产品方向)
@@ -63,7 +64,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。手动演示时，先配置合成 ADMIN 并[启动 Compose](#运行与测试)，再按[网页演示](#网页演示与合成管理员操作)发布场次。切换到 USER 登录，选两座、成组锁座、下单，先模拟失败再模拟成功，最后查看两张本人电子票。
+Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。该脚本是自动化测试，跑完即清理，不会留下可以手动操作的环境。想在浏览器里自己选座、下单，请按[手动启动](#手动启动在浏览器中自己操作)从零启动一套常驻环境。
 
 ### 验证证据
 
@@ -78,6 +79,159 @@ Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。手动演示时，先配置�
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) 让 100 个不同的预认证用户在同一起跑屏障后争抢一个可售座位，请求经过 MockMvc、Spring Security 和真实 MySQL。在受控时间、无取消和到期的条件下，**1 次锁座成功，99 次返回 409 `SEAT_UNAVAILABLE`**，限流、超时和系统错误均为 0。数据库仅产生一条 hold 和一条持座明细，售出和出票均为 0。该实验只验证并发正确性，未测量 QPS、TCP 吞吐、延迟分位数或生产容量。
 
 [FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) 重放双座锁座与下单请求，模拟一次支付失败，再用不同 key 并发确认 4 次，断言仅成功结算一次、本人获得两张票。请求冲突见 [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java)，过期旧任务见 [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java)，支付与取消或到期的竞争见 [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java)。
+
+## 手动启动（在浏览器中自己操作）
+
+[快速演示](#快速演示) 跑完就清理。下面的步骤从零启动一套**常驻**的本地环境：MySQL、Redis 和后端运行在 Docker Compose 中，前端使用 Vite 开发服务器，数据保存在命名数据卷里，可以随时打开浏览器操作。全程只使用合成数据和模拟支付。
+
+除特别说明外，命令都在仓库根目录的 PowerShell 7（`pwsh`）中执行。建议开三个终端：终端 A 运行后端和造数据脚本，终端 B 运行前端，终端 C 运行可选的购票助手。Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`，其余命令在 `pwsh` 中相同。
+
+### ① 环境依赖
+
+| 工具 | 版本 | 用途 | 检查命令 |
+|---|---|---|---|
+| JDK | 21 | 通过 Maven Wrapper 打包后端 jar，无需全局安装 Maven | `java -version` |
+| Docker Desktop / Docker Engine | Compose v2 或更新，Linux 容器 | 运行 MySQL 8.4、Redis 8 和后端容器 | `docker compose version` |
+| PowerShell | 7 | `.env` 配置命令和造数据脚本 | `pwsh --version` |
+| Node.js | 24.19.0（`package.json` 要求 `>=24.19.0 <25`） | 前端开发服务器 | `node --version` |
+| pnpm | 11.25.0（`npm install --global pnpm@11.25.0`） | 按锁文件安装前端依赖 | `pnpm --version` |
+| Python | 3.13（`pyproject.toml` 要求 `>=3.12,<3.15`），仅购票助手 | 购票 Agent 服务 | `python --version` |
+| uv | 近期版本，仅购票助手 | 按 `uv.lock` 安装 Python 依赖 | `uv --version` |
+
+首次运行需要联网，用于下载 Maven 依赖、容器镜像（`mysql:8.4.11`、`redis:8.10.2`、`eclipse-temurin:21.0.10_7-jre-jammy`）、npm 包和 PyPI 包。开始前先启动 Docker Desktop，确认 `docker info` 能连上 daemon。本机端口 3306、6379、8080、5173 和 8000 需要空闲。数据库和 Redis 端口被占用时，可在 `.env` 修改 `DB_PORT`、`REDIS_PORT`。修改后端端口 `PORT` 还要同步前端和脚本的地址，第一次启动不建议改。
+
+### ② 配置 `.env`
+
+`.env` 已被 Git 忽略，不要提交。下面的命令复制模板，生成五个独立的随机值（`JWT_KEY` 和 `TICKET_CREDENTIAL_KEY` 两个密钥，以及数据库、Redis 密码），**把 `ADMIN_BOOTSTRAP_ENABLED` 改成 `true`**，并写入你输入的合成管理员邮箱和密码：
+
+```powershell
+Copy-Item .env.example .env
+$adminEmail = Read-Host '合成管理员邮箱（例如 admin@example.test）'
+$adminPassword = Read-Host -MaskInput '合成管理员密码（12–128 个字符，不含 $、#、引号和空格）'
+function New-LocalSecret { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
+$values = [ordered]@{
+    JWT_KEY = New-LocalSecret
+    TICKET_CREDENTIAL_KEY = New-LocalSecret
+    DB_PASSWORD = New-LocalSecret
+    MYSQL_ROOT_PASSWORD = New-LocalSecret
+    REDIS_PASSWORD = New-LocalSecret
+    ADMIN_BOOTSTRAP_ENABLED = 'true'
+    ADMIN_BOOTSTRAP_EMAIL = $adminEmail
+    ADMIN_BOOTSTRAP_PASSWORD = $adminPassword
+}
+(Get-Content .env) | ForEach-Object {
+    if ($_ -match '^([A-Z_]+)=' -and $values.Contains($Matches[1])) { "$($Matches[1])=$($values[$Matches[1]])" } else { $_ }
+} | Set-Content .env
+```
+
+也可以用编辑器手动修改，需要改的项如下：
+
+| 变量 | 填写内容 |
+|---|---|
+| `JWT_KEY` | 用 `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 生成的值，至少 32 字节 |
+| `TICKET_CREDENTIAL_KEY` | 再运行一次上面的命令生成**另一个**值，不要和 `JWT_KEY` 相同 |
+| `DB_PASSWORD`、`MYSQL_ROOT_PASSWORD`、`REDIS_PASSWORD` | 自己设定的本地密码，缺少时 Compose 拒绝启动 |
+| `ADMIN_BOOTSTRAP_ENABLED` | **改成 `true`**。模板默认为 `false`，不改就不会创建管理员，无法发布场次，造数据脚本也会登录失败 |
+| `ADMIN_BOOTSTRAP_EMAIL` | 合成邮箱，例如 `admin@example.test` |
+| `ADMIN_BOOTSTRAP_PASSWORD` | 合成密码，12–128 个字符 |
+
+管理员只在后端**首次**启动、该邮箱不存在时创建。数据卷保留期间修改 `.env` 中的管理员邮箱或密码不会改动已有账户；需要时用第 ⑦ 步的 `down -v` 清空数据后再启动。
+
+### ③ 启动后端
+
+在终端 A 执行：
+
+```powershell
+.\mvnw.cmd -B -ntp -DskipTests package
+docker compose --env-file .env -f infra/compose.yml up --build -d --wait
+docker compose --env-file .env -f infra/compose.yml ps
+Invoke-RestMethod http://127.0.0.1:8080/actuator/health
+```
+
+第一条生成 `target/ticketflow.jar`；第二条构建后端镜像，启动 `mysql`、`redis`、`app` 三个容器，`--wait` 会等到三个容器的健康检查都通过才返回。首次运行要下载镜像，可能需要几分钟。就绪的标志是：`ps` 中三个服务都显示 `healthy`，健康接口返回 `status` 为 `UP`。启动失败时用 `docker compose --env-file .env -f infra/compose.yml logs app` 查看日志，常见原因是 `.env` 漏填或端口被占用。
+
+> 不要用 `.\mvnw.cmd spring-boot:run` 代替这一步。它默认使用 `bootstrap` 模式，只有健康检查接口，不连接数据库，不含票务功能。修改后端代码后，重新执行 `package` 和带 `--build` 的 `up` 即可。
+
+### ④ 造数据
+
+三个脚本都通过管理员 API 写入合成数据，不直接改数据库：
+
+| 脚本 | 创建的内容 | 售票窗口 | 重复执行 | 适用场景 |
+|---|---|---|---|---|
+| `infra/seed-catalog.ps1` | [演出清单](frontend/src/catalog-shows.json)中的 10 个演出，每场 3 排 × 8 座，首页配图齐全 | 从现在到开演前 15 分钟，开演在 3–20 天后 | 跳过仍在售票的活动，不会重复 | **一般演示首选** |
+| `infra/seed-booking.ps1` | 两个音乐会“星河 / Starlight”“海风 / Sea Breeze”，各有最近周六、周日 19:30 两场；A 区 8 座 120 元（过道分左右），B 区 4 座 200 元 | 从现在到开演前 15 分钟 | 每次都新增一套 | 购票助手的示例问题针对这批数据 |
+| `infra/demo-synthetic.ps1` | 1 个活动 “Synthetic Demo Night”，一排 8 座，128 元 | **只有 1 小时** | 每次都新增一套 | 最小冒烟检查，隔离演示脚本也用它 |
+
+推荐顺序：一般演示只运行一次 `seed-catalog.ps1`；要使用购票助手，再运行一次 `seed-booking.ps1`。`demo-synthetic.ps1` 可以不运行。
+
+`seed-catalog.ps1` 和 `seed-booking.ps1` 会先读取当前进程的 `ADMIN_BOOTSTRAP_EMAIL`、`ADMIN_BOOTSTRAP_PASSWORD`，没有就弹出凭据提示。可以先从 `.env` 载入这两个值，避免重复输入：
+
+```powershell
+Get-Content .env | Where-Object { $_ -match '^ADMIN_BOOTSTRAP_(EMAIL|PASSWORD)=' } | ForEach-Object {
+    $name, $value = $_ -split '=', 2
+    Set-Item "env:$name" $value
+}
+pwsh -File ./infra/seed-catalog.ps1
+pwsh -File ./infra/seed-booking.ps1   # 仅在使用购票助手时需要
+```
+
+每个脚本都会输出新建或已有的活动和场次 ID。`demo-synthetic.ps1` 只通过凭据提示登录，或者传入 `-Credential`。
+
+### ⑤ 启动前端
+
+在终端 B 执行，保持窗口打开：
+
+```powershell
+Set-Location frontend
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+在浏览器打开 `http://127.0.0.1:5173`。Vite 开发服务器把 `/api` 转发到 `http://127.0.0.1:8080`，把 `/agent` 转发到 `http://127.0.0.1:8000`，默认值无需配置。
+
+| 账户 | 获取方式 | 可以做什么 |
+|---|---|---|
+| 管理员 | 用 `.env` 中的合成邮箱和密码，在页头**登录** | 页头出现**管理活动**（`/#admin`）和 **API 文档**（`/#api`）。可以创建场馆、分区和座位，创建活动、场次和 CNY 票价，检查后原子发布 |
+| 普通用户 | 在**登录**页点击**还没有账户？注册**，使用任意合成邮箱，密码 12–128 个字符 | 浏览活动和场次，在座位图中选 1–4 个座位，**持有所选座位**，**创建订单**，**模拟失败**后再**模拟成功**，在**我的订单**和**我的票**中查看订单和电子票二维码 |
+
+完整的一次选座和模拟购买：用普通用户登录，打开一个在售活动，选择场次和两个相邻座位，点击**持有所选座位**，再点击**创建订单**。在订单页点击**模拟成功**（也可以先点**模拟失败**再重试），然后点击**查看我的票**。持座 10 分钟后自动释放，倒计时结束前需要完成支付。支付只是模拟，不会扣款。
+
+### ⑥（可选）启动购票 Agent
+
+先完成第 ④ 步的 `seed-booking.ps1`。在终端 C 执行：
+
+```powershell
+Set-Location agent
+uv sync --locked
+$env:OPENAI_API_KEY = '<你的 OpenAI API key>'   # 可选；不设置时不会调用模型
+uv run --locked python -m uvicorn booking.app:app --host 127.0.0.1 --port 8000
+```
+
+用 `Invoke-RestMethod http://127.0.0.1:8000/agent/health` 确认服务返回 `UP`。回到浏览器，用普通用户登录，在活动页展开**购票助手**。
+
+- 不设置 `OPENAI_API_KEY` 时：**你能干什么**由本地服务直接介绍功能；**随便来一张**改用 Java 接口做只读查询并推荐一张票；**预留此方案**、**确认购买**和**放弃**都直接调用 Java 接口。这些操作都不调用模型。
+- 自由输入的对话（例如“星河周六晚上两张连座，总价 300 元以内”）需要模型，会按 token 计费。密钥只放在终端 C 的进程环境变量中，不要写进前端配置或提交到仓库。
+
+更多说明见[可选购票助手](#可选购票助手)和 [docs/booking-agent.md](docs/booking-agent.md)。
+
+### ⑦ 停止和清理
+
+1. 在终端 B、C 中按 `Ctrl+C` 停止 Vite 和购票 Agent。
+2. 在终端 A 停止并删除容器和网络：
+
+   ```powershell
+   docker compose --env-file .env -f infra/compose.yml down
+   ```
+
+   `down` **保留**命名数据卷 `infra_mysql_data` 和 `infra_redis_data`（Compose 项目名默认取 `compose.yml` 所在目录名 `infra`）。下次执行第 ③ 步的 `up` 时，账户、活动、订单和电子票都还在，可直接从第 ⑤ 步继续，不必再造数据。`seed-booking.ps1` 每次运行都会新增一套，不需要重复执行。
+
+3. 需要从零开始时，加上 `-v` 删除这两个数据卷，**所有数据会被永久删除，无法恢复**：
+
+   ```powershell
+   docker compose --env-file .env -f infra/compose.yml down -v
+   ```
+
+   删除后再次 `up` 会按 `.env` 重新创建管理员，需要重新造数据。后端镜像 `infra-app` 会保留，不再需要时可用 `docker image rm infra-app` 删除。
 
 ## 核心亮点
 
@@ -165,7 +319,7 @@ Windows PowerShell：
 ```powershell
 .\mvnw.cmd -B -ntp test
 .\mvnw.cmd -B -ntp -Pintegration verify
-.\mvnw.cmd spring-boot:run
+.\mvnw.cmd spring-boot:run   # 默认 bootstrap 模式：仅健康检查，不含票务功能
 ```
 
 Linux/macOS：
@@ -173,12 +327,12 @@ Linux/macOS：
 ```sh
 bash ./mvnw -B -ntp test
 bash ./mvnw -B -ntp -Pintegration verify
-bash ./mvnw spring-boot:run
+bash ./mvnw spring-boot:run   # 默认 bootstrap 模式：仅健康检查，不含票务功能
 ```
 
 `test` 执行 `*Test`，无需 Docker；`-Pintegration verify` 还通过 Failsafe 执行 `*IT`，使用全新 MySQL/Redis 容器覆盖迁移重放、UTC、回滚、连接与依赖故障。缺少 Docker 会使集成验证失败，不会静默跳过。Testcontainers 清理自己的测试容器。XML 结果位于 `target/surefire-reports/` 和 `target/failsafe-reports/`。
 
-未指定 active profile 时，默认 `bootstrap` 在 `http://127.0.0.1:8080` 启动，不连接 MySQL/Redis。检查 `GET /actuator/health`。这是启动切片，尚无票务业务。
+未指定 active profile 时，默认 `bootstrap` 在 `http://127.0.0.1:8080` 启动，不连接 MySQL/Redis。检查 `GET /actuator/health`。这是启动切片，**不含票务功能**：没有登录、活动、选座和下单接口。要运行完整项目，请按[手动启动](#手动启动在浏览器中自己操作)使用 Docker Compose。
 
 运行完整本地基础设施：
 
