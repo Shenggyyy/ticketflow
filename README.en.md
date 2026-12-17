@@ -34,6 +34,7 @@
 ## Contents
 
 - [V1 at a glance](#v1-at-a-glance)
+- [Manual start (hands-on in the browser)](#manual-start-hands-on-in-the-browser)
 - [Highlights](#highlights)
 - [Architecture](#architecture)
 - [Product direction](#product-direction)
@@ -63,7 +64,7 @@ Pop-Location
 pwsh -File ./infra/verify-compose.ps1 -Demo
 ```
 
-On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. For a hands-on demo, [start Compose](#running-and-testing) with a synthetic ADMIN, then follow the [web demo](#web-demo-and-synthetic-administration). Publish a session, sign in as a USER, hold two seats, create an order, simulate failure then success and open both tickets.
+On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. This script is an automated test that cleans up after itself; it leaves no environment to use by hand. To pick seats and order in the browser yourself, follow [Manual start](#manual-start-hands-on-in-the-browser) to bring up a persistent environment from scratch.
 
 ### Verification evidence
 
@@ -78,6 +79,159 @@ On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. For a hands-on demo, 
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) released 100 distinct pre-authenticated users from one barrier to request the same available seat through MockMvc, Spring Security and real MySQL. With controlled time and no cancellation or expiry, **1 hold succeeded and 99 requests returned 409 `SEAT_UNAVAILABLE`**. No rate limits, timeouts or system errors occurred. The database contained one hold and one item, with zero sales or tickets. This checks correctness only. It provides no measurements of QPS, TCP throughput, latency percentiles or production capacity.
 
 [FullWorkflowIT](src/test/java/com/ticketflow/order/FullWorkflowIT.java) replays a two-seat hold and order, simulates a failure and submits four concurrent confirmations with different keys. It checks for one successful settlement and two tickets owned by the buyer. See [HoldFlowIT](src/test/java/com/ticketflow/reservation/HoldFlowIT.java) for conflicting requests, [HoldLifecycleIT](src/test/java/com/ticketflow/reservation/HoldLifecycleIT.java) for stale expiry jobs and [SettlementIT](src/test/java/com/ticketflow/payment/SettlementIT.java) for payment versus cancellation or expiry.
+
+## Manual start (hands-on in the browser)
+
+The [quick demo](#try-the-booking-flow) cleans up when it finishes. The steps below bring up a **persistent** local environment from scratch: MySQL, Redis and the backend run in Docker Compose, the frontend runs on the Vite dev server, and data lives in named volumes, so you can use the app in the browser at any time. Everything uses synthetic data and simulated payment only.
+
+Unless stated otherwise, run commands in PowerShell 7 (`pwsh`) from the repository root. Three terminals help: terminal A for the backend and seed scripts, terminal B for the frontend and terminal C for the optional booking assistant. On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`; the other commands are the same in `pwsh`.
+
+### ① Prerequisites
+
+| Tool | Version | Purpose | Check |
+|---|---|---|---|
+| JDK | 21 | Packages the backend jar through the Maven Wrapper; no global Maven needed | `java -version` |
+| Docker Desktop / Docker Engine | Compose v2 or newer, Linux containers | Runs MySQL 8.4, Redis 8 and the backend container | `docker compose version` |
+| PowerShell | 7 | `.env` setup commands and seed scripts | `pwsh --version` |
+| Node.js | 24.19.0 (`package.json` requires `>=24.19.0 <25`) | Frontend dev server | `node --version` |
+| pnpm | 11.25.0 (`npm install --global pnpm@11.25.0`) | Installs frontend dependencies from the lockfile | `pnpm --version` |
+| Python | 3.13 (`pyproject.toml` requires `>=3.12,<3.15`), booking assistant only | Booking agent service | `python --version` |
+| uv | A recent release, booking assistant only | Installs Python dependencies from `uv.lock` | `uv --version` |
+
+The first run needs network access for Maven dependencies, container images (`mysql:8.4.11`, `redis:8.10.2`, `eclipse-temurin:21.0.10_7-jre-jammy`), npm packages and PyPI packages. Start Docker Desktop first and make sure `docker info` reaches the daemon. Local ports 3306, 6379, 8080, 5173 and 8000 must be free. If the database or Redis port is taken, change `DB_PORT` or `REDIS_PORT` in `.env`. Changing the backend `PORT` also means pointing the frontend and scripts at the new address, so avoid it on a first run.
+
+### ② Configure `.env`
+
+`.env` is ignored by Git; never commit it. The commands below copy the template, generate five independent random values (the two keys `JWT_KEY` and `TICKET_CREDENTIAL_KEY` plus the database and Redis passwords), **set `ADMIN_BOOTSTRAP_ENABLED` to `true`** and write the synthetic administrator email and password you type:
+
+```powershell
+Copy-Item .env.example .env
+$adminEmail = Read-Host 'Synthetic admin email (e.g. admin@example.test)'
+$adminPassword = Read-Host -MaskInput 'Synthetic admin password (12–128 characters, no $, #, quotes or spaces)'
+function New-LocalSecret { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
+$values = [ordered]@{
+    JWT_KEY = New-LocalSecret
+    TICKET_CREDENTIAL_KEY = New-LocalSecret
+    DB_PASSWORD = New-LocalSecret
+    MYSQL_ROOT_PASSWORD = New-LocalSecret
+    REDIS_PASSWORD = New-LocalSecret
+    ADMIN_BOOTSTRAP_ENABLED = 'true'
+    ADMIN_BOOTSTRAP_EMAIL = $adminEmail
+    ADMIN_BOOTSTRAP_PASSWORD = $adminPassword
+}
+(Get-Content .env) | ForEach-Object {
+    if ($_ -match '^([A-Z_]+)=' -and $values.Contains($Matches[1])) { "$($Matches[1])=$($values[$Matches[1]])" } else { $_ }
+} | Set-Content .env
+```
+
+You can also edit the file by hand. Change these entries:
+
+| Variable | Value |
+|---|---|
+| `JWT_KEY` | Output of `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`, at least 32 bytes |
+| `TICKET_CREDENTIAL_KEY` | Run the command again for a **different** value; never reuse `JWT_KEY` |
+| `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `REDIS_PASSWORD` | Local passwords of your choice; Compose refuses to start without them |
+| `ADMIN_BOOTSTRAP_ENABLED` | **Set to `true`.** The template defaults to `false`; without it no administrator exists, sessions cannot be published and the seed scripts fail to sign in |
+| `ADMIN_BOOTSTRAP_EMAIL` | A synthetic email such as `admin@example.test` |
+| `ADMIN_BOOTSTRAP_PASSWORD` | A synthetic password of 12–128 characters |
+
+The administrator is created only on the backend's **first** start, when that email does not exist yet. While the volumes are kept, changing the administrator email or password in `.env` does not change the existing account; if needed, wipe the data with `down -v` from step ⑦ and start again.
+
+### ③ Start the backend
+
+In terminal A:
+
+```powershell
+.\mvnw.cmd -B -ntp -DskipTests package
+docker compose --env-file .env -f infra/compose.yml up --build -d --wait
+docker compose --env-file .env -f infra/compose.yml ps
+Invoke-RestMethod http://127.0.0.1:8080/actuator/health
+```
+
+The first command builds `target/ticketflow.jar`. The second builds the backend image and starts the `mysql`, `redis` and `app` containers; `--wait` returns only after all three pass their health checks. The first run downloads images and may take a few minutes. The backend is ready when `ps` lists all three services as `healthy` and the health endpoint returns `status` `UP`. If startup fails, read `docker compose --env-file .env -f infra/compose.yml logs app`; the usual causes are a missing `.env` value or a port already in use.
+
+> Do not use `.\mvnw.cmd spring-boot:run` for this step. It uses the default `bootstrap` profile: health check only, no database, no ticketing features. After changing backend code, run `package` and `up` with `--build` again.
+
+### ④ Seed data
+
+All three scripts write synthetic data through the administrator API, never directly into the database:
+
+| Script | Creates | Sale window | Re-running | Use it for |
+|---|---|---|---|---|
+| `infra/seed-catalog.ps1` | The 10 shows in the [catalog](frontend/src/catalog-shows.json), each with 3 rows × 8 seats and home-page artwork | From now until 15 minutes before the show, which starts 3–20 days out | Skips events that are still on sale; no duplicates | **The general demo (recommended)** |
+| `infra/seed-booking.ps1` | Two concerts, “星河 / Starlight” and “海风 / Sea Breeze”, each with shows on the coming Saturday and Sunday at 19:30; section A has 8 seats at CNY 120 split by an aisle, section B has 4 seats at CNY 200 | From now until 15 minutes before the show | Adds a new set every time | The booking assistant's example prompts target this data |
+| `infra/demo-synthetic.ps1` | One event, “Synthetic Demo Night”, one row of 8 seats at CNY 128 | **One hour only** | Adds a new set every time | A minimal smoke check; the isolated demo also uses it |
+
+Recommended order: for a general demo run `seed-catalog.ps1` once. To use the booking assistant, also run `seed-booking.ps1` once. `demo-synthetic.ps1` is optional.
+
+`seed-catalog.ps1` and `seed-booking.ps1` read `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` from the current process and otherwise show a credential prompt. Load both values from `.env` first to avoid typing them:
+
+```powershell
+Get-Content .env | Where-Object { $_ -match '^ADMIN_BOOTSTRAP_(EMAIL|PASSWORD)=' } | ForEach-Object {
+    $name, $value = $_ -split '=', 2
+    Set-Item "env:$name" $value
+}
+pwsh -File ./infra/seed-catalog.ps1
+pwsh -File ./infra/seed-booking.ps1   # only needed for the booking assistant
+```
+
+Each script prints the IDs of the events and sessions it created or found. `demo-synthetic.ps1` signs in only through its credential prompt or a `-Credential` argument.
+
+### ⑤ Start the frontend
+
+In terminal B, and keep it open:
+
+```powershell
+Set-Location frontend
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open `http://127.0.0.1:5173`. The Vite dev server forwards `/api` to `http://127.0.0.1:8080` and `/agent` to `http://127.0.0.1:8000`; the defaults need no configuration.
+
+| Account | How to get it | What it can do |
+|---|---|---|
+| Administrator | **Sign in** from the header with the synthetic email and password in `.env` | The header shows **Manage events** (`/#admin`) and **API reference** (`/#api`). Create venues, sections and seats, then events, sessions and CNY prices, review them and publish atomically |
+| Regular user | On the **Sign in** page choose **New here? Create an account**; any synthetic email, password of 12–128 characters | Browse events and sessions, pick 1–4 seats on the seat map, **Hold selected seats**, **Create order**, **Simulate failure** and then **Simulate success**, and see orders and ticket QR codes under **My orders** and **My tickets** |
+
+One full seat selection and simulated purchase: sign in as a regular user, open an event on sale, choose a session and two adjacent seats, click **Hold selected seats**, then **Create order**. On the order page click **Simulate success** (or **Simulate failure** first and retry), then **View my tickets**. Holds are released automatically after 10 minutes, so pay before the countdown ends. Payment is simulated; no money is charged.
+
+### ⑥ (Optional) Start the booking agent
+
+Run `seed-booking.ps1` from step ④ first. In terminal C:
+
+```powershell
+Set-Location agent
+uv sync --locked
+$env:OPENAI_API_KEY = '<your OpenAI API key>'   # optional; without it no model is called
+uv run --locked python -m uvicorn booking.app:app --host 127.0.0.1 --port 8000
+```
+
+Check that `Invoke-RestMethod http://127.0.0.1:8000/agent/health` returns `UP`. Back in the browser, sign in as a regular user and expand the **Booking assistant** on the events page.
+
+- Without `OPENAI_API_KEY`: **What can you do?** is answered by the local service; **Suggest one ticket** falls back to a read-only query through the Java API and recommends one ticket; **Hold this option**, **Confirm purchase** and **Release hold** call the Java API directly. None of these calls a model.
+- Free-form requests (for example “Two adjacent seats for Starlight on Saturday night, under CNY 300”) need the model and are billed per token. Keep the key in terminal C's process environment only; never put it in frontend configuration or commit it.
+
+See [Optional booking assistant](#optional-booking-assistant) and [docs/booking-agent.en.md](docs/booking-agent.en.md) for details.
+
+### ⑦ Stop and clean up
+
+1. Press `Ctrl+C` in terminals B and C to stop Vite and the booking agent.
+2. In terminal A, stop and remove the containers and network:
+
+   ```powershell
+   docker compose --env-file .env -f infra/compose.yml down
+   ```
+
+   `down` **keeps** the named volumes `infra_mysql_data` and `infra_redis_data` (the Compose project name defaults to `infra`, the directory that holds `compose.yml`). The next `up` from step ③ still has your accounts, events, orders and tickets, so you can continue from step ⑤ without seeding again. `seed-booking.ps1` adds a new set on every run, so do not repeat it.
+
+3. To start from scratch, add `-v` to delete both volumes. **All data is deleted permanently and cannot be recovered:**
+
+   ```powershell
+   docker compose --env-file .env -f infra/compose.yml down -v
+   ```
+
+   The next `up` recreates the administrator from `.env`, and you need to seed again. The backend image `infra-app` stays; remove it with `docker image rm infra-app` when you no longer need it.
 
 ## Highlights
 
@@ -167,7 +321,7 @@ Windows PowerShell:
 ```powershell
 .\mvnw.cmd -B -ntp test
 .\mvnw.cmd -B -ntp -Pintegration verify
-.\mvnw.cmd spring-boot:run
+.\mvnw.cmd spring-boot:run   # default bootstrap profile: health check only, no ticketing features
 ```
 
 Linux/macOS:
@@ -175,12 +329,12 @@ Linux/macOS:
 ```sh
 bash ./mvnw -B -ntp test
 bash ./mvnw -B -ntp -Pintegration verify
-bash ./mvnw spring-boot:run
+bash ./mvnw spring-boot:run   # default bootstrap profile: health check only, no ticketing features
 ```
 
 `test` runs `*Test` without Docker. `-Pintegration verify` also runs `*IT` through Failsafe against fresh MySQL/Redis containers, including Flyway replay, UTC mapping, rollback, connectivity and dependency failures. Missing Docker fails integration verification; it does not silently skip those tests. Testcontainers removes its own test containers. XML results are under `target/surefire-reports/` and `target/failsafe-reports/`.
 
-With no active profile, `bootstrap` starts at `http://127.0.0.1:8080` without MySQL/Redis. Check `GET /actuator/health`. This is a startup slice, not a functioning ticketing service.
+With no active profile, `bootstrap` starts at `http://127.0.0.1:8080` without MySQL/Redis. Check `GET /actuator/health`. This is a startup slice with **no ticketing features**: no sign-in, events, seat selection or ordering endpoints. To run the full project, use Docker Compose as described in [Manual start](#manual-start-hands-on-in-the-browser).
 
 For the full local infrastructure:
 
