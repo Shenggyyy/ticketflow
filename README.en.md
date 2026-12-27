@@ -68,13 +68,14 @@ On Linux/macOS use `bash ./mvnw` in place of `.\mvnw.cmd`. This script is an aut
 
 ### Verification evidence
 
-[Verified revision `37d41f8`](https://github.com/Shenggyyy/ticketflow/commit/37d41f8ad5aaf8eca587be0305be1fc7ee9308f7) on `main` · [Passing GitHub Actions run and logs](https://github.com/Shenggyyy/ticketflow/actions/runs/37110288215)
+[Verified revision `b3663f8`](https://github.com/Shenggyyy/ticketflow/commit/b3663f8738ff8cbe222ab8d94d1f9fcdbddefcb0) on `main` · [Passing GitHub Actions run and logs](https://github.com/Shenggyyy/ticketflow/actions/runs/50044806410)
 
 | Check | Reproduce | Passed on this revision |
 |---|---|---|
 | Java | `.\mvnw.cmd -B -ntp -Pintegration verify` | 26 unit and 73 integration tests |
-| Frontend | `pnpm test` and `pnpm build` in `frontend/` | 22 tests and a production build |
-| Browser | Isolated demo above | 8 booking checks and 6 administration/catalog checks |
+| Frontend | `pnpm test` and `pnpm build` in `frontend/` | 37 tests and a production build |
+| Browser | Isolated demo above | 17 checks: 8 booking, 9 administration, catalog and assistant shortcuts |
+| Python booking assistant | `uv run --locked python -m pytest -q` in `agent/` | 130 offline tests (run locally, not part of the CI run above) |
 
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) released 100 distinct pre-authenticated users from one barrier to request the same available seat through MockMvc, Spring Security and real MySQL. With controlled time and no cancellation or expiry, **1 hold succeeded and 99 requests returned 409 `SEAT_UNAVAILABLE`**. No rate limits, timeouts or system errors occurred. The database contained one hold and one item, with zero sales or tickets. This checks correctness only. It provides no measurements of QPS, TCP throughput, latency percentiles or production capacity.
 
@@ -369,7 +370,7 @@ pwsh -File ./infra/verify-compose.ps1
 
 This verification uses a fresh project, random host ports and synthetic credentials. It restarts MySQL/Redis, verifies data/recovery and removes only its own containers/volumes. PowerShell 7 is required for this helper on Windows and POSIX.
 
-[GitHub Actions](.github/workflows/ci.yml) runs on pushes to `main`, `feat/**` and `codex/**`, on pull requests and on manual dispatch. Check the run for each new commit before citing results.
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes to `main`, `feat/**` and `codex/**`, on pull requests and on manual dispatch. The `verify` job runs the Java, frontend and browser checks. The `agent` job runs the booking assistant's offline Python tests without paid model calls. Check the run for each new commit before citing results.
 
 ## Web demo and synthetic administration
 
