@@ -68,13 +68,14 @@ Linux/macOS 用 `bash ./mvnw` 替换 `.\mvnw.cmd`。该脚本是自动化测试�
 
 ### 验证证据
 
-`main` [验证提交 `37d41f8`](https://github.com/Shenggyyy/ticketflow/commit/37d41f8ad5aaf8eca587be0305be1fc7ee9308f7) · [已通过的 GitHub Actions 运行与日志](https://github.com/Shenggyyy/ticketflow/actions/runs/37110288215)
+`main` [验证提交 `b3663f8`](https://github.com/Shenggyyy/ticketflow/commit/b3663f8738ff8cbe222ab8d94d1f9fcdbddefcb0) · [已通过的 GitHub Actions 运行与日志](https://github.com/Shenggyyy/ticketflow/actions/runs/50044806410)
 
 | 检查 | 复现命令 | 该提交通过的项目 |
 |---|---|---|
 | Java | `.\mvnw.cmd -B -ntp -Pintegration verify` | 26 项单元测试、73 项集成测试 |
-| 前端 | 在 `frontend/` 执行 `pnpm test` 和 `pnpm build` | 22 项测试及生产构建 |
-| 浏览器 | 上述隔离演示 | 购票 8 项、管理与目录 6 项 |
+| 前端 | 在 `frontend/` 执行 `pnpm test` 和 `pnpm build` | 37 项测试及生产构建 |
+| 浏览器 | 上述隔离演示 | 17 项：购票 8 项，管理、目录与助手快捷提问 9 项 |
+| Python 购票助手 | 在 `agent/` 执行 `uv run --locked python -m pytest -q` | 130 项离线测试（本地运行，上述 CI 记录不含此项） |
 
 [HundredUserRaceIT](src/test/java/com/ticketflow/reservation/HundredUserRaceIT.java) 让 100 个不同的预认证用户在同一起跑屏障后争抢一个可售座位，请求经过 MockMvc、Spring Security 和真实 MySQL。在受控时间、无取消和到期的条件下，**1 次锁座成功，99 次返回 409 `SEAT_UNAVAILABLE`**，限流、超时和系统错误均为 0。数据库仅产生一条 hold 和一条持座明细，售出和出票均为 0。该实验只验证并发正确性，未测量 QPS、TCP 吞吐、延迟分位数或生产容量。
 
@@ -367,7 +368,7 @@ pwsh -File ./infra/verify-compose.ps1
 
 该验证使用全新项目、随机宿主端口和合成凭据；重启 MySQL/Redis，检查数据与恢复，只清理自己创建的容器/数据卷。此 helper 在 Windows 和 POSIX 均要求 PowerShell 7。
 
-[GitHub Actions](.github/workflows/ci.yml) 覆盖 `main`、`feat/**` 和 `codex/**` 上的 push，以及 pull request 和手动运行。新提交的结果以对应 SHA 的运行记录为准。
+[GitHub Actions](.github/workflows/ci.yml) 覆盖 `main`、`feat/**` 和 `codex/**` 上的 push，以及 pull request 和手动运行。`verify` 任务运行 Java、前端和浏览器检查，`agent` 任务运行购票助手的离线 Python 测试，不调用付费模型。新提交的结果以对应 SHA 的运行记录为准。
 
 ## 网页演示与合成管理员操作
 
